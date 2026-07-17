@@ -14,7 +14,7 @@
 #include "esp_types.h"
 #include "esp_err.h"
 
-#include "driver/i2c.h"
+#include "driver/i2c_master.h"
 
 /* ES8311 address: CE pin low - 0x18, CE pin high - 0x19 */
 #define ES8311_ADDRRES_0 0x18u // Leaving this here for backward compatibility
@@ -221,7 +221,7 @@ esp_err_t es8311_microphone_fade(es8311_handle_t dev, const es8311_fade_t fade);
  *     - NULL Fail
  *     - Others Success
  */
-es8311_handle_t es8311_create(const i2c_port_t port, const uint16_t dev_addr);
+es8311_handle_t es8311_create(i2c_master_bus_handle_t bus_handle, const uint16_t dev_addr);
 
 /**
  * @brief Delete ES8311 object
@@ -229,7 +229,7 @@ es8311_handle_t es8311_create(const i2c_port_t port, const uint16_t dev_addr);
  * @param dev ES8311 handle
  */
 void es8311_delete(es8311_handle_t dev);
-esp_err_t es8311_codec_init(void);
+esp_err_t es8311_codec_init(i2c_master_bus_handle_t bus_handle);
 #ifdef __cplusplus
 }
 #endif

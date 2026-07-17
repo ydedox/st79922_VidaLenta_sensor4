@@ -1333,7 +1333,7 @@ void setup() {
     Serial.flush();
     pinMode(AP_ENABLE, OUTPUT);
     digitalWrite(AP_ENABLE, LOW);
-    esp_err_t audio_ret = es8311_codec_init();
+    esp_err_t audio_ret = es8311_codec_init(bus_handle);
     if (audio_ret == ESP_OK) {
         audio_ret = audio_i2s_init();
     }
