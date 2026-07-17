@@ -327,7 +327,8 @@ static void apply_mode(void) {
             }
         } else {
             /* SD chart mode – load latest CSV, show replay panel */
-            sd_log_count = read_latest_csv();
+            sd_log_count = 0;
+            if (sd_ok) sd_log_count = read_latest_csv();
             lv_obj_clear_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
 
@@ -344,17 +345,17 @@ static void apply_mode(void) {
             lv_label_set_text(replay_pos_label, buf);
             lv_label_set_text(replay_file_label, latest_csv_path[0] ? latest_csv_path : "(no file)");
         }
-    } else {
-        /* Text view */
-        text_page = 0;
-        text_is_sd = !is_live_source;
-        if (text_is_sd) {
-            sd_log_count = read_latest_csv();
-            if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(no file)");
+        } else {
+            /* Text view */
+            text_page = 0;
+            text_is_sd = !is_live_source;
+            if (text_is_sd && sd_ok) {
+                sd_log_count = read_latest_csv();
+                if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(no file)");
+            }
+            lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
+            rebuild_text();
         }
-        lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
-        rebuild_text();
-    }
 }
 
 /* ========== Callbacks ========== */
