@@ -619,11 +619,12 @@ static void apply_mode(void) {
         // ===== MODO GRÁFICO =====
         if (is_live_source) {
             // --- LIVE CHART ---
-            lv_obj_clear_flag(chart_combined, LV_OBJ_FLAG_HIDDEN);
             if (is_split_mode) {
+                lv_obj_add_flag(chart_combined, LV_OBJ_FLAG_HIDDEN);
                 for (int i = 0; i < SENSOR_COUNT; i++)
                     lv_obj_clear_flag(chart_split[i], LV_OBJ_FLAG_HIDDEN);
             } else {
+                lv_obj_clear_flag(chart_combined, LV_OBJ_FLAG_HIDDEN);
                 for (int i = 0; i < SENSOR_COUNT; i++) {
                     lv_obj_clear_flag(legend_dots[i], LV_OBJ_FLAG_HIDDEN);
                     lv_obj_clear_flag(legend_labels[i], LV_OBJ_FLAG_HIDDEN);
