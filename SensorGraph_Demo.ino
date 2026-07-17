@@ -75,6 +75,120 @@ static const lv_color_t sensor_colors[SENSOR_COUNT] = {
 static const char *sensor_tags[SENSOR_COUNT] = { "S1", "S2", "S3", "S4" };
 
 // =====================================================================
+// SISTEMA DE CONFIGURACION
+//
+// Cada parámetro tiene: clave, etiqueta, tipo (INT/SEL/BOOL), valor
+// actual, valor por defecto, y rango (min/max).
+//
+// INT:   se edita con slider en la UI
+// BOOL:  se edita con switch
+// SEL:   se edita con dropdown (lista de opciones)
+//
+// Los valores se guardan en /config.cfg de la SD con formato clave=valor.
+// Si no hay SD o no existe el archivo, se usan los valores por defecto.
+// =====================================================================
+#define SETTINGS_FILE "/config.cfg"
+
+typedef enum { ST_INT, ST_BOOL, ST_SEL } setting_type_t;
+
+#define MAX_SETTINGS 16
+
+typedef struct {
+    const char *key;         // Clave en config.cfg
+    const char *label;       // Texto visible en la UI
+    const char *unit;        // Unidad (ej. "ms", "pts") — vacio "" si no aplica
+    setting_type_t type;
+    int val;                 // Valor actual
+    int def;                 // Valor por defecto
+    int min;
+    int max;
+    const char *const *opts; // Opciones para ST_SEL (array terminado en NULL)
+    // Internos de la UI (se llenan al crear el panel)
+    lv_obj_t *ctrl;          // Widget de control (slider, switch, dropdown)
+    lv_obj_t *val_label;     // Label que muestra el valor actual (INT)
+} setting_t;
+
+// IDs de cada parámetro (índice en el arreglo settings[])
+enum {
+    SI_SAMPLE_INTERVAL,      // 0: Tiempo entre muestras (ms)
+    SI_SD_INTERVAL,          // 1: Tiempo entre escrituras SD (ms)
+    SI_SENSOR_MAX,           // 2: Rango máximo del eje Y
+    SI_LOGGING,              // 3: Logging SD activo
+    SI_ROTATION,             // 4: Rotación diaria de archivos
+    SI_THEME,                // 5: Tema visual (Oscuro / Claro)
+    SI_SOURCE,               // 6: Origen de datos (Aleatorio / ADC)
+    SI_COUNT                 // 7: Total de parámetros
+};
+
+static setting_t settings[SI_COUNT];
+static lv_obj_t *config_panel = NULL;  // Panel de configuración (NULL si cerrado)
+
+// Opciones para dropdowns
+static const char *opts_theme[]  = { "Oscuro", "Claro", NULL };
+static const char *opts_source[] = { "Aleatorio", "ADC", NULL };
+
+// Inicializa settings[] con valores por defecto
+static void settings_init(void) {
+    setting_t tbl[] = {
+        { "sample_interval", "Intervalo muestra",      "ms",  ST_INT,  250,  250,   50, 5000,  NULL },
+        { "sd_interval",     "Intervalo SD",            "ms",  ST_INT, 1000, 1000,  250,30000,  NULL },
+        { "sensor_max",      "Rango max sensor",        "",    ST_INT,  100,  100,   10, 1000,  NULL },
+        { "logging",         "Logging SD activo",       "",    ST_BOOL,   1,    1,    0,    1,  NULL },
+        { "rotation",        "Rotacion archivos SD",    "",    ST_BOOL,   1,    1,    0,    1,  NULL },
+        { "theme",           "Tema visual",             "",    ST_SEL,    0,    0,    0,    1,  opts_theme },
+        { "source",          "Origen datos",            "",    ST_SEL,    0,    0,    0,    1,  opts_source },
+    };
+    int n = sizeof(tbl) / sizeof(tbl[0]);
+    for (int i = 0; i < n; i++) {
+        settings[i] = tbl[i];
+        settings[i].ctrl = NULL;
+        settings[i].val_label = NULL;
+    }
+}
+
+static int setting_find(const char *key) {
+    for (int i = 0; i < SI_COUNT; i++)
+        if (strcmp(settings[i].key, key) == 0) return i;
+    return -1;
+}
+
+// Carga config desde SD (/config.cfg). Si no existe, usa defaults.
+static void settings_load(void) {
+    if (!sd_ok) return;
+    File f = SD_MMC.open(SETTINGS_FILE, FILE_READ);
+    if (!f) return;
+    char line[64];
+    while (f.available()) {
+        int len = f.readBytesUntil('\n', line, sizeof(line)-1);
+        if (len <= 0) break;
+        line[len] = 0;
+        // Quitar \r si existe
+        char *cr = strchr(line, '\r');
+        if (cr) *cr = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        int idx = setting_find(line);
+        if (idx >= 0) {
+            int v = atoi(eq + 1);
+            if (v >= settings[idx].min && v <= settings[idx].max)
+                settings[idx].val = v;
+        }
+    }
+    f.close();
+}
+
+// Guarda config a SD
+static void settings_save(void) {
+    if (!sd_ok) return;
+    File f = SD_MMC.open(SETTINGS_FILE, FILE_WRITE);
+    if (!f) return;
+    for (int i = 0; i < SI_COUNT; i++)
+        f.printf("%s=%d\n", settings[i].key, settings[i].val);
+    f.close();
+}
+
+// =====================================================================
 // ESTRUCTURA sample_t
 // Una "muestra" contiene:
 //   - ms:  el timestamp (millis() del ESP32) cuando se tomó la muestra
@@ -175,6 +289,7 @@ static lv_obj_t *btn_src,    *btn_src_label;
 static lv_obj_t *btn_type,   *btn_type_label;
 static lv_obj_t *btn_layout, *btn_layout_label;
 static lv_obj_t *btn_view,   *btn_view_label;
+static lv_obj_t *btn_config;
 
 static lv_timer_t *data_timer;    // Timer periódico que genera datos (arranca al presionar INICIAR)
 static lv_obj_t *splash = NULL;  // Pantalla de presentación (portada con árboles + botón)
@@ -466,11 +581,10 @@ static void fill_replay_from(sample_t *src, int src_count, int start_idx) {
 //
 //   3. GUARDA EN EL RING BUFFER log_ring[] para la vista Live Text.
 //
-//   4. CADA 1 SEGUNDO (no cada 250ms): escribe a la SD si está disponible.
-//      ¿Por qué cada 1s y no cada 250ms? Escribir a SD es lento y
-//      desgasta la tarjeta. Con 1 línea/segundo es suficiente para
-//      análisis posterior.
-//      También verifica si pasaron 24h para rotar el archivo.
+//   4. CADA "Intervalo SD" ms (configurable): escribe a la SD si está disponible.
+//      ¿Por qué no cada tick de datos? Escribir a SD es lento y desgasta la
+//      tarjeta. Se puede configurar desde el panel de Config. También verifica
+//      si pasaron 24h para rotar el archivo (si la opción está activa).
 // =====================================================================
 static void data_timer_cb(lv_timer_t *tmr) {
     uint32_t now = millis();
@@ -491,18 +605,21 @@ static void data_timer_cb(lv_timer_t *tmr) {
     log_head = (log_head + 1) % MAX_LOG_ENTRIES;
     if (log_count < MAX_LOG_ENTRIES) log_count++;
 
-    // --- PASO 3: Escribir a SD cada 1 segundo ---
-    if (sd_ok && now - last_flush >= 1000) {
-        // Rotación cada 24h
-        if (now - log_file_start >= LOG_ROTATE_MS) {
+    // --- PASO 3: Escribir a SD según config ---
+    int sd_int = settings[SI_SD_INTERVAL].val;
+    if (sd_ok && now - last_flush >= (uint32_t)sd_int) {
+        // Rotación diaria (si activa en config)
+        if (settings[SI_ROTATION].val && now - log_file_start >= LOG_ROTATE_MS) {
             open_next_log_file();
             log_file_start = now;
         }
-        // Escribimos el valor del sensor que acabamos de generar
-        log_append(now, e->val[0], e->val[1], e->val[2], e->val[3]);
-        log_file.flush();  // Forzar escritura física en la SD
-        Serial.printf("Logged %u,%d,%d,%d,%d\n", now, e->val[0], e->val[1], e->val[2], e->val[3]);
-        Serial.flush();
+        // Escribir solo si logging activo
+        if (settings[SI_LOGGING].val) {
+            log_append(now, e->val[0], e->val[1], e->val[2], e->val[3]);
+            log_file.flush();
+            Serial.printf("Logged %u,%d,%d,%d,%d\n", now, e->val[0], e->val[1], e->val[2], e->val[3]);
+            Serial.flush();
+        }
         last_flush = now;
     }
 }
@@ -771,12 +888,12 @@ static void slider_cb(lv_event_t *e) {
 // ------------------------------------------------------------------
 static void splash_start_cb(lv_event_t *e) {
     if (!splash) return;
-    lv_obj_del(splash);   // Elimina splash y todos sus hijos
+    lv_obj_del(splash);
     splash = NULL;
 
-    // Arranca la generación de datos (timer cada 250ms)
-    data_timer = lv_timer_create(data_timer_cb, 250, NULL);
-    Serial.println("Timer started (250ms)");
+    int period = settings[SI_SAMPLE_INTERVAL].val;
+    data_timer = lv_timer_create(data_timer_cb, period, NULL);
+    Serial.printf("Timer started (%dms)\n", period);
 }
 
 // ------------------------------------------------------------------
@@ -880,6 +997,195 @@ static lv_obj_t *create_splash(lv_obj_t *parent) {
 }
 
 // =====================================================================
+// PANEL DE CONFIGURACION
+// =====================================================================
+
+// Callbacks para cada tipo de control
+static void config_int_cb(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    int v = lv_slider_get_value(settings[idx].ctrl);
+    settings[idx].val = v;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d %s", v, settings[idx].unit);
+    lv_label_set_text(settings[idx].val_label, buf);
+    // Si se cambió el intervalo de muestra y el timer ya arrancó, actualizamos
+    if (idx == SI_SAMPLE_INTERVAL && data_timer) {
+        lv_timer_set_period(data_timer, v);
+    }
+    // Si se cambió el rango máximo, actualizamos todos los charts
+    if (idx == SI_SENSOR_MAX) {
+        lv_chart_set_range(chart_combined, LV_CHART_AXIS_PRIMARY_Y, 0, v);
+        lv_chart_set_range(chart_replay, LV_CHART_AXIS_PRIMARY_Y, 0, v);
+        for (int i = 0; i < SENSOR_COUNT; i++)
+            lv_chart_set_range(chart_split[i], LV_CHART_AXIS_PRIMARY_Y, 0, v);
+    }
+}
+
+static void config_bool_cb(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    settings[idx].val = lv_obj_has_state(settings[idx].ctrl, LV_STATE_CHECKED) ? 1 : 0;
+}
+
+static void config_sel_cb(lv_event_t *e) {
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    settings[idx].val = lv_dropdown_get_selected(settings[idx].ctrl);
+}
+
+// callback del botón de cerrar / cancelar
+static void config_close_cb(lv_event_t *e) {
+    // Recargar valores desde settings por si se modificaron
+    // (deshace cambios si no se guardó)
+    settings_load();
+    lv_obj_add_flag(config_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+// callback del botón Guardar
+static void config_save_cb(lv_event_t *e) {
+    settings_save();
+    lv_obj_add_flag(config_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+// callback del botón de la barra inferior
+static void config_cb(lv_event_t *e) {
+    if (!config_panel) return;
+    lv_obj_clear_flag(config_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Crea el panel de configuración (oculto inicialmente)
+static void create_config_panel(lv_obj_t *parent) {
+    config_panel = lv_obj_create(parent);
+    lv_obj_set_size(config_panel, 480, 320);
+    lv_obj_set_pos(config_panel, 0, 0);
+    lv_obj_set_style_bg_color(config_panel, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_border_width(config_panel, 0, 0);
+    lv_obj_set_style_radius(config_panel, 0, 0);
+    lv_obj_set_style_pad_all(config_panel, 0, 0);
+    lv_obj_clear_flag(config_panel, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(config_panel, LV_OBJ_FLAG_HIDDEN);
+
+    // --- Barra de título ---
+    lv_obj_t *hdr = lv_obj_create(config_panel);
+    lv_obj_set_size(hdr, 480, 36);
+    lv_obj_set_pos(hdr, 0, 0);
+    lv_obj_set_style_bg_color(hdr, lv_color_hex(0x1a3a1a), 0);
+    lv_obj_set_style_border_width(hdr, 0, 0);
+    lv_obj_set_style_radius(hdr, 0, 0);
+
+    lv_obj_t *hdr_l = lv_label_create(hdr);
+    lv_label_set_text(hdr_l, "CONFIGURACION");
+    lv_obj_set_style_text_color(hdr_l, lv_color_hex(0xA5D6A7), 0);
+    lv_obj_set_style_text_font(hdr_l, &lv_font_montserrat_18, 0);
+    lv_obj_align(hdr_l, LV_ALIGN_LEFT_MID, 10, 0);
+
+    lv_obj_t *close_btn = lv_btn_create(hdr);
+    lv_obj_set_size(close_btn, 32, 28);
+    lv_obj_align(close_btn, LV_ALIGN_RIGHT_MID, -8, 0);
+    lv_obj_set_style_bg_color(close_btn, lv_color_hex(0x8B0000), 0);
+    lv_obj_set_style_radius(close_btn, 4, 0);
+    lv_obj_add_event_cb(close_btn, config_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cl_l = lv_label_create(close_btn);
+    lv_label_set_text(cl_l, "X");
+    lv_obj_set_style_text_color(cl_l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(cl_l);
+
+    // --- Área scrolleable con las settings ---
+    lv_obj_t *body = lv_obj_create(config_panel);
+    lv_obj_set_size(body, 480, 238);
+    lv_obj_set_pos(body, 0, 36);
+    lv_obj_set_style_bg_color(body, lv_color_hex(0x0D1117), 0);
+    lv_obj_set_style_border_width(body, 0, 0);
+    lv_obj_set_style_radius(body, 0, 0);
+    lv_obj_set_style_pad_all(body, 0, 0);
+    lv_obj_set_scrollbar_mode(body, LV_SCROLLBAR_MODE_AUTO);
+
+    // Ancho de label y control dentro del body
+    int lw = 200, cw = 220, row_h = 32;
+
+    for (int i = 0; i < SI_COUNT; i++) {
+        setting_t *s = &settings[i];
+        int y = 4 + i * row_h;
+
+        lv_obj_t *lb = lv_label_create(body);
+        lv_label_set_text(lb, s->label);
+        lv_obj_set_style_text_color(lb, lv_color_hex(0xCCCCCC), 0);
+        lv_obj_set_size(lb, lw, row_h);
+        lv_obj_set_pos(lb, 6, y);
+
+        switch (s->type) {
+        case ST_INT: {
+            // Slider + label de valor
+            lv_obj_t *sl = lv_slider_create(body);
+            lv_obj_set_size(sl, cw - 60, 14);
+            lv_obj_set_pos(sl, 6 + lw, y + (row_h - 14) / 2);
+            lv_slider_set_range(sl, s->min, s->max);
+            lv_slider_set_value(sl, s->val, LV_ANIM_OFF);
+            lv_obj_add_event_cb(sl, config_int_cb, LV_EVENT_VALUE_CHANGED, (void*)(intptr_t)i);
+            s->ctrl = sl;
+
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%d %s", s->val, s->unit);
+            lv_obj_t *vl = lv_label_create(body);
+            lv_label_set_text(vl, buf);
+            lv_obj_set_style_text_color(vl, lv_color_hex(0x81C784), 0);
+            lv_obj_set_style_text_font(vl, &lv_font_montserrat_14, 0);
+            lv_obj_set_pos(vl, 6 + lw + cw - 50, y + (row_h - 14) / 2);
+            s->val_label = vl;
+            break;
+        }
+        case ST_BOOL: {
+            lv_obj_t *sw = lv_switch_create(body);
+            lv_obj_set_pos(sw, 6 + lw, y + (row_h - 24) / 2);
+            if (s->val) lv_obj_add_state(sw, LV_STATE_CHECKED);
+            lv_obj_add_event_cb(sw, config_bool_cb, LV_EVENT_VALUE_CHANGED, (void*)(intptr_t)i);
+            s->ctrl = sw;
+            break;
+        }
+        case ST_SEL: {
+            lv_obj_t *dd = lv_dropdown_create(body);
+            lv_obj_set_size(dd, cw - 20, row_h - 4);
+            lv_obj_set_pos(dd, 6 + lw, y + 2);
+            // Construir lista de opciones
+            String opts;
+            for (int o = 0; s->opts[o]; o++) {
+                if (o > 0) opts += "\n";
+                opts += s->opts[o];
+            }
+            lv_dropdown_set_options(dd, opts.c_str());
+            lv_dropdown_set_selected(dd, s->val);
+            lv_obj_add_event_cb(dd, config_sel_cb, LV_EVENT_VALUE_CHANGED, (void*)(intptr_t)i);
+            s->ctrl = dd;
+            break;
+        }
+        }
+    }
+
+    // --- Botones inferiores (fijos abajo del todo) ---
+    int btn_y = 36 + 238 + 6;
+
+    lv_obj_t *save_btn = lv_btn_create(config_panel);
+    lv_obj_set_size(save_btn, 120, 34);
+    lv_obj_set_pos(save_btn, 120, btn_y);
+    lv_obj_set_style_bg_color(save_btn, lv_color_hex(0x1B6F20), 0);
+    lv_obj_set_style_radius(save_btn, 6, 0);
+    lv_obj_add_event_cb(save_btn, config_save_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *sv_l = lv_label_create(save_btn);
+    lv_label_set_text(sv_l, "Guardar");
+    lv_obj_set_style_text_color(sv_l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(sv_l);
+
+    lv_obj_t *cancel_btn = lv_btn_create(config_panel);
+    lv_obj_set_size(cancel_btn, 120, 34);
+    lv_obj_set_pos(cancel_btn, 260, btn_y);
+    lv_obj_set_style_bg_color(cancel_btn, lv_color_hex(0x5A2A2A), 0);
+    lv_obj_set_style_radius(cancel_btn, 6, 0);
+    lv_obj_add_event_cb(cancel_btn, config_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *cn_l = lv_label_create(cancel_btn);
+    lv_label_set_text(cn_l, "Cancelar");
+    lv_obj_set_style_text_color(cn_l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_center(cn_l);
+}
+
+// =====================================================================
 // SETUP: Se ejecuta una vez al encender el ESP32
 //
 // Orden de inicialización:
@@ -908,6 +1214,9 @@ void setup() {
     // Semilla para rand() basada en tiempo de boot
     srand(esp_timer_get_time());
 
+    // ---- Inicializar sistema de config (usa defaults) ----
+    settings_init();
+
     // ---- Inicializar SD ----
     Serial.print("SD init...");
     Serial.flush();
@@ -915,6 +1224,7 @@ void setup() {
     Serial.println(sd_ok ? "OK" : "FAIL");
     Serial.flush();
     if (sd_ok) {
+        settings_load();  // Carga config desde SD (si existe)
         open_next_log_file();
         log_file_start = millis();
         last_flush = millis();
@@ -1001,6 +1311,9 @@ void setup() {
     btn_layout_label = lv_obj_get_child(btn_layout, 0);
     btn_view   = mkbtn(244, 72, "Texto", 0x8B4513, view_cb);
     btn_view_label = lv_obj_get_child(btn_view, 0);
+
+    // Botón Config (engranaje) — abre panel de configuración
+    btn_config = mkbtn(322, 48, LV_SYMBOL_SETTINGS, 0x4A4A4A, config_cb);
 
     // ---- Leyenda de colores (para modo Combine) ----
     for (int i = 0; i < SENSOR_COUNT; i++) {
@@ -1096,6 +1409,9 @@ void setup() {
 
     // ---- Aplicar modo inicial (oculto bajo el splash) ----
     apply_mode();
+
+    // ---- Panel de configuración (oculto hasta pulsar engranaje) ----
+    create_config_panel(lv_scr_act());
 
     // ---- Pantalla de presentación (se superpone a todo) ----
     splash = create_splash(lv_scr_act());
