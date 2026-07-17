@@ -4,19 +4,19 @@
  *
  *  QUE HACE ESTE PROGRAMA:
  *  - Genera datos simulados de 4 sensores (valores aleatorios 0-100).
- *  - Muestra gráficos en tiempo real (combinados o separados, líneas o barras).
+ *  - Muestra gráficos en tiempo real (Unico o Dividir, Lineas o Barras).
  *  - Guarda los datos en una tarjeta SD como archivos CSV rotativos.
  *  - Permite reproducir datos guardados desde la SD en un gráfico con
  *    slider de navegación.
- *  - Muestra los datos en un visor de texto paginado (Live o SD).
+ *  - Muestra los datos en un visor de texto paginado (Vivo o SD).
  *
  *  BOTONES (barra inferior):
- *    [Src: Live|SD]  — Cambia fuente entre Live y SD
- *    [Bar|Line]      — Alterna tipo de gráfico
- *    [Split|Combine] — Cambia layout 4 charts o 1+leyenda (solo Live)
- *    [Text|Chart]    — Cambia vista texto/gráfico
+ *    [Fte: Vivo|SD] — Cambia fuente entre Vivo y SD
+ *    [Barras|Lineas] — Alterna tipo de gráfico
+ *    [Dividir|Unico] — Cambia layout 4 charts o 1+leyenda (solo Vivo)
+ *    [Texto|Grafico] — Cambia vista texto/gráfico
  *
- *  VERSION: v0.6
+ *  VERSION: v0.7
  * =====================================================================
  */
 
@@ -514,24 +514,24 @@ static void data_timer_cb(lv_timer_t *tmr) {
 // El formato depende de si estamos en Chart o Text, Live o SD.
 //
 // Ejemplos:
-//   "v0.6 Live Combine Line"
-//   "v0.6 D0122.csv Line"
-//   "v0.6 Live - Text"
-//   "v0.6 D0122.csv - Text"
+//   "v0.7 Vivo Unico Lineas"
+//   "v0.7 D0122.csv Lineas"
+//   "v0.7 Vivo - Texto"
+//   "v0.7 D0122.csv - Texto"
 // =====================================================================
 static void update_title(void) {
     char buf[64];
     if (!is_chart_view) {
-        snprintf(buf, sizeof(buf), VERSION " %s - Text",
-                 is_live_source ? "Live" : (latest_csv_path[0] ? latest_csv_path : "SD"));
+        snprintf(buf, sizeof(buf), VERSION " %s - Texto",
+                 is_live_source ? "Vivo" : (latest_csv_path[0] ? latest_csv_path : "SD"));
     } else if (is_live_source) {
-        snprintf(buf, sizeof(buf), VERSION " Live %s %s",
-                 is_split_mode ? "Split" : "Combine",
-                 is_line_mode  ? "Line" : "Bar");
+        snprintf(buf, sizeof(buf), VERSION " Vivo %s %s",
+                 is_split_mode ? "Dividir" : "Unico",
+                 is_line_mode  ? "Lineas" : "Barras");
     } else {
         snprintf(buf, sizeof(buf), VERSION " %s %s",
                  latest_csv_path[0] ? latest_csv_path : "SD",
-                 is_line_mode ? "Line" : "Bar");
+                 is_line_mode ? "Lineas" : "Barras");
     }
     lv_label_set_text(title, buf);
 }
@@ -550,7 +550,7 @@ static void update_title(void) {
 static void rebuild_text(void) {
     int n = text_is_sd ? sd_log_count : log_count;
     if (n == 0) {
-        lv_label_set_text(log_text, text_is_sd ? "No SD data." : "No live data yet.");
+        lv_label_set_text(log_text, text_is_sd ? "Sin datos SD." : "Sin datos en vivo.");
         lv_label_set_text(log_page_label, "0 / 0");
         return;
     }
@@ -574,7 +574,7 @@ static void rebuild_text(void) {
         body += buf;
     }
     lv_label_set_text(log_text, body.c_str());
-    snprintf(buf, sizeof(buf), "Page %d/%d", text_page + 1, text_total_pages);
+    snprintf(buf, sizeof(buf), "Pag %d/%d", text_page + 1, text_total_pages);
     lv_label_set_text(log_page_label, buf);
 }
 
@@ -655,7 +655,7 @@ static void apply_mode(void) {
                      sd_log_count);
             lv_label_set_text(replay_pos_label, buf);
             lv_label_set_text(replay_file_label,
-                              latest_csv_path[0] ? latest_csv_path : "(no file)");
+                               latest_csv_path[0] ? latest_csv_path : "(sin archivo)");
         }
     } else {
         // ===== MODO TEXTO =====
@@ -663,7 +663,7 @@ static void apply_mode(void) {
         text_is_sd = !is_live_source;
         if (text_is_sd && sd_ok) {
             sd_log_count = read_latest_csv();
-            if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(no file)");
+            if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(sin archivo)");
         }
         lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
         rebuild_text();
@@ -684,7 +684,7 @@ static void apply_mode(void) {
 static void src_cb(lv_event_t *e) {
     is_live_source = !is_live_source;
     Serial.printf("src_cb: live=%d chart=%d split=%d\n", is_live_source, is_chart_view, is_split_mode);
-    lv_label_set_text(btn_src_label, is_live_source ? "Src: Live" : "Src: SD");
+    lv_label_set_text(btn_src_label, is_live_source ? "Fte: Vivo" : "Fte: SD");
     lv_obj_align(btn_src_label, LV_ALIGN_CENTER, 0, 0);
     apply_mode();
 }
@@ -702,7 +702,7 @@ static void type_cb(lv_event_t *e) {
     lv_chart_set_type(chart_replay, mode);
     for (int i = 0; i < SENSOR_COUNT; i++)
         lv_chart_set_type(chart_split[i], mode);
-    lv_label_set_text(btn_type_label, is_line_mode ? "Bar" : "Line");
+    lv_label_set_text(btn_type_label, is_line_mode ? "Barras" : "Lineas");
     lv_obj_align(btn_type_label, LV_ALIGN_CENTER, 0, 0);
     update_title();
 }
@@ -715,7 +715,7 @@ static void type_cb(lv_event_t *e) {
 static void layout_cb(lv_event_t *e) {
     if (!is_live_source) return;
     is_split_mode = !is_split_mode;
-    lv_label_set_text(btn_layout_label, is_split_mode ? "Combine" : "Split");
+    lv_label_set_text(btn_layout_label, is_split_mode ? "Unico" : "Dividir");
     apply_mode();
 }
 
@@ -726,7 +726,7 @@ static void layout_cb(lv_event_t *e) {
 static void view_cb(lv_event_t *e) {
     is_chart_view = !is_chart_view;
     Serial.printf("view_cb: chart=%d\n", is_chart_view);
-    lv_label_set_text(btn_view_label, is_chart_view ? "Text" : "Chart");
+    lv_label_set_text(btn_view_label, is_chart_view ? "Grafico" : "Texto");
     lv_obj_align(btn_view_label, LV_ALIGN_CENTER, 0, 0);
     apply_mode();
 }
@@ -992,13 +992,13 @@ void setup() {
         return b;
     };
 
-    btn_src    = mkbtn(6, 78, "Src: Live", 0x1B6F20, src_cb);
+    btn_src    = mkbtn(6, 78, "Fte: Vivo", 0x1B6F20, src_cb);
     btn_src_label = lv_obj_get_child(btn_src, 0);
-    btn_type   = mkbtn(90, 70, "Bar", 0x0F3460, type_cb);
+    btn_type   = mkbtn(90, 70, "Barras", 0x0F3460, type_cb);
     btn_type_label = lv_obj_get_child(btn_type, 0);
-    btn_layout = mkbtn(166, 72, "Split", 0x533483, layout_cb);
+    btn_layout = mkbtn(166, 72, "Dividir", 0x533483, layout_cb);
     btn_layout_label = lv_obj_get_child(btn_layout, 0);
-    btn_view   = mkbtn(244, 72, "Text", 0x8B4513, view_cb);
+    btn_view   = mkbtn(244, 72, "Texto", 0x8B4513, view_cb);
     btn_view_label = lv_obj_get_child(btn_view, 0);
 
     // ---- Leyenda de colores (para modo Combine) ----
@@ -1026,7 +1026,7 @@ void setup() {
     lv_obj_add_flag(log_panel, LV_OBJ_FLAG_HIDDEN);  // Oculto inicialmente
 
     log_text = lv_label_create(log_panel);
-    lv_label_set_text(log_text, "Press < Page > to navigate");
+    lv_label_set_text(log_text, "Usa < Ant Sig > para navegar");
     lv_obj_set_style_text_color(log_text, lv_color_hex(0xE6E6E6), 0);
     lv_obj_set_width(log_text, 450);
     lv_obj_align(log_text, LV_ALIGN_TOP_LEFT, 4, 4);
@@ -1049,8 +1049,8 @@ void setup() {
         lv_obj_center(l);
         return b;
     };
-    lbtn(10, "< Page", lprev_cb);
-    lbtn(78, "Page >", lnext_cb);
+    lbtn(10, "< Ant", lprev_cb);
+    lbtn(78, "Sig >", lnext_cb);
 
     // ---- Panel de Replay SD (chart + slider + labels) ----
     chart_panel = lv_obj_create(lv_scr_act());

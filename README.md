@@ -35,10 +35,10 @@ Sensor Simulado (rand)
 
 | Botón       | Label Inicial | Qué hace                                                                 |
 |-------------|---------------|--------------------------------------------------------------------------|
-| **Src**     | `Src: Live`   | Alterna fuente: **Live** (datos en vivo) ↔ **SD** (reproduce CSV en SD). |
-| **Type**    | `Bar`         | Alterna tipo de gráfico: **Bar** ↔ **Line**. Aplica a todos los charts.  |
-| **Layout**  | `Split`       | Alterna diseño (solo Live): **Split** (4 charts) ↔ **Combine** (1+leyenda). |
-| **View**    | `Text`        | Alterna vista: **Chart** (gráficos) ↔ **Text** (visor paginado).         |
+| **Fte**     | `Fte: Vivo`   | Alterna fuente: **Vivo** (datos en vivo) ↔ **SD** (reproduce CSV en SD). |
+| **Tipo**    | `Barras`      | Alterna tipo de gráfico: **Barras** ↔ **Lineas**. Aplica a todos.        |
+| **Layout**  | `Dividir`     | Alterna diseño (solo Vivo): **Dividir** (4 charts) ↔ **Unico** (1+leyenda). |
+| **Ver**     | `Texto`       | Alterna vista: **Grafico** ↔ **Texto** (visor paginado).                 |
 
 Los botones Src y Layout solo se muestran disponibles cuando la vista es Chart.
 El botón View conmuta entre Chart y Text en cualquier fuente.
