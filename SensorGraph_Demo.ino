@@ -195,9 +195,12 @@ static int read_latest_csv(void) {
         root.close();
     }
     if (best < 0) { latest_csv_path[0] = 0; return 0; }
-    strncpy(latest_csv_path, best_path, sizeof(latest_csv_path)-1);
-    Serial.printf("Loading latest: %s\n", best_path);
-    return read_csv_file(best_path);
+    /* Prepend '/' to path for SD_MMC.open() */
+    char full_path[32];
+    snprintf(full_path, sizeof(full_path), "/%s", best_path);
+    strncpy(latest_csv_path, full_path, sizeof(latest_csv_path)-1);
+    Serial.printf("Loading latest: %s\n", full_path);
+    return read_csv_file(full_path);
 }
 
 /* ========== Ring index ========== */
