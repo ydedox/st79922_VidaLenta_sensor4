@@ -1,6 +1,6 @@
 # AGENTS.md — SensorGraph Demo
 
-Arduino sketch for ESP32-S3 + ST77922 LCD (320×480 QSPI) with capacitive touch, LVGL v8 UI, SD logging, and 4-channel sensor data visualization.
+Arduino sketch for ESP32-S3 + ST77922 LCD (320×480 QSPI) with capacitive touch, LVGL v8 UI, SD logging, 4-channel sensor data visualization, and audio tones via ES8311 I2S codec.
 
 ## Build & Run
 
@@ -15,7 +15,7 @@ Arduino sketch for ESP32-S3 + ST77922 LCD (320×480 QSPI) with capacitive touch,
 
 ## Key Architecture
 
-- **`SensorGraph_Demo_ok.ino`**: Monolithic 1444-line sketch containing ALL application logic (UI, data gen, SD I/O, settings, splash, replay). Single entrypoint.
+- **`SensorGraph_Demo_ok.ino`**: Monolithic 1444-line sketch containing ALL application logic (UI, data gen, SD I/O, settings, splash, replay, audio tones). Single entrypoint.
 - **BSP layer**: `esp_bsp.h/c` + `esp_lcd_st77922.h/c` + `esp_lcd_touch.h/c` — vendored Espressif drivers for LCD init, TE sync, backlight PWM, touch via I2C.
 - **LVGL port**: `lv_port.h/c` — FreeRTOS task (prio 4, 4KB stack), 5 ms tick timer, software rotation (90° = landscape), full-refresh mode.
 - **Display buffer**: Allocated in SPIRAM, full screen (320×480×2 = 307 KB).
@@ -37,6 +37,13 @@ Arduino sketch for ESP32-S3 + ST77922 LCD (320×480 QSPI) with capacitive touch,
 | SDMMC SCK | 5 | 4-bit mode |
 | SDMMC CMD | 4 | |
 | SDMMC D0–D3 | 6, 7, 2, 3 | |
+| I2S MCLK | 17 | ES8311 codec |
+| I2S BCLK | 18 | |
+| I2S WS | 21 | |
+| I2S DOUT | 15 | |
+| I2S DIN | 16 | (unused for playback) |
+| AP_ENABLE | **1** | Amplifier, LOW = on |
+| ES8311 I2C addr | `0x18` | Shares bus with touch |
 
 ## SD Card (SDMMC 4-bit)
 

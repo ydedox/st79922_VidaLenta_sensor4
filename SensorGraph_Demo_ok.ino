@@ -32,6 +32,23 @@
 #include "lv_port.h"      // Puerto de LVGL para ESP32 (tarea, tick, flush, touch)
 
 // =====================================================================
+// INCLUDES — Audio (ES8311 codec via I2S)
+// =====================================================================
+#include <math.h>
+#include <driver/i2s.h>
+#include <esp_check.h>
+#include "es8311.h"
+
+// =====================================================================
+// PINES DEL AUDIO (I2S -> ES8311 -> Amplificador -> Altavoz)
+// =====================================================================
+#define I2S_MCK     17
+#define I2S_BCK     18
+#define I2S_DOUT    15
+#define I2S_WS      21
+#define AP_ENABLE   1
+
+// =====================================================================
 // PINES DE LA TARJETA SD (SDMMC 4-bit)
 //
 // En la placa ESP32-S3 con pantalla 3.5", la SD se conecta mediante el
@@ -232,6 +249,69 @@ static lv_obj_t *btn_config;
 
 static lv_timer_t *data_timer;    // Timer periódico que genera datos (arranca al presionar INICIAR)
 static lv_obj_t *splash = NULL;  // Pantalla de presentación (portada con árboles + botón)
+
+// =====================================================================
+// AUDIO — I2S handler para ES8311
+// =====================================================================
+static i2s_chan_handle_t tx_handle = NULL;
+
+static const char *AUDIO_TAG = "audio";
+
+static esp_err_t audio_i2s_init(void) {
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx_handle, NULL), AUDIO_TAG, "create i2s channel failed");
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(EXAMPLE_SAMPLE_RATE),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = GPIO_NUM_17,
+            .bclk = GPIO_NUM_18,
+            .ws = GPIO_NUM_21,
+            .dout = GPIO_NUM_15,
+            .din = GPIO_NUM_16,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
+    };
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_384;
+
+    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx_handle, &std_cfg), AUDIO_TAG, "init tx std mode failed");
+    ESP_RETURN_ON_ERROR(i2s_channel_enable(tx_handle), AUDIO_TAG, "enable tx channel failed");
+    return ESP_OK;
+}
+
+// =====================================================================
+// play_sensor_tone: reproduce un tono corto según el valor medio
+//   Bajo  (0-33)  → 262 Hz (C4)
+//   Medio (34-66) → 440 Hz (A4)
+//   Alto  (67-100)→ 784 Hz (G5)
+// =====================================================================
+static void play_sensor_tone(int16_t avg) {
+    if (!tx_handle) return;
+
+    static const int tone_freqs[] = { 262, 440, 784 };
+    int idx = (avg < 34) ? 0 : (avg < 67) ? 1 : 2;
+    int freq = tone_freqs[idx];
+
+    const int tone_ms = 25;
+    const int amp = 6000;
+    int nsamples = (EXAMPLE_SAMPLE_RATE * tone_ms) / 1000;
+    size_t bytes = nsamples * 2 * sizeof(int16_t);
+    int16_t *buf = (int16_t *)malloc(bytes);
+    if (!buf) return;
+
+    for (int i = 0; i < nsamples; i++) {
+        float t = (float)i / (float)EXAMPLE_SAMPLE_RATE;
+        int16_t v = (int16_t)(amp * sinf(2.0f * (float)M_PI * (float)freq * t));
+        buf[i * 2] = v;
+        buf[i * 2 + 1] = v;
+    }
+
+    size_t written = 0;
+    i2s_channel_write(tx_handle, buf, bytes, &written, pdMS_TO_TICKS(50));
+    free(buf);
+}
 
 // =====================================================================
 // FUNCIONES DE CONFIGURACION — se definen aquí porque usan sd_ok,
@@ -597,6 +677,10 @@ static void data_timer_cb(lv_timer_t *tmr) {
         lv_chart_set_next_value(chart_combined, combined_series[s], vals[s]);
         lv_chart_set_next_value(chart_split[s], split_series[s], vals[s]);
     }
+
+    // --- PASO 1b: Tono audio según valor medio ---
+    int16_t avg = (vals[0] + vals[1] + vals[2] + vals[3]) / 4;
+    play_sensor_tone(avg);
 
     // --- PASO 2: Guardar en ring buffer ---
     sample_t *e = &log_ring[log_head];  // Posición actual en el ring
@@ -1242,6 +1326,19 @@ void setup() {
     bsp_display_start_with_config(&cfg);
     Serial.println("BSP OK");
     Serial.flush();
+
+    // ---- Inicializar audio (I2S + ES8311 + amplificador) ----
+    Serial.print("Audio init...");
+    Serial.flush();
+    pinMode(AP_ENABLE, OUTPUT);
+    digitalWrite(AP_ENABLE, LOW);
+    esp_err_t audio_ret = es8311_codec_init();
+    if (audio_ret == ESP_OK) {
+        audio_ret = audio_i2s_init();
+    }
+    Serial.println(audio_ret == ESP_OK ? "OK" : "FAIL");
+    Serial.flush();
+
     bsp_display_backlight_on();
     bsp_display_lock(0);  // Tomamos control de LVGL para crear la UI
     Serial.println("UI init...");

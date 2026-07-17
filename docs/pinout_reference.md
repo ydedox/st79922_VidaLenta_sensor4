@@ -47,10 +47,25 @@
 
 **Importante**: Se debe llamar `SD_MMC.setPins(SD_SCK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3)` **antes** de `SD_MMC.begin()`.
 
+## Audio — ES8311 Codec via I2S + I2C
+
+| Función | GPIO | Notas |
+|---------|------|-------|
+| I2S MCLK | 17 | Master Clock 6.144 MHz (16kHz × 384) |
+| I2S BCLK | 18 | Bit Clock |
+| I2S WS | 21 | Word Select (LRCK) |
+| I2S DOUT | 15 | Data Out (ESP32 → ES8311) |
+| I2S DIN | 16 | Data In (ES8311 → ESP32, usado para mic) |
+| AP_ENABLE | **1** | Amplificador, LOW = activado |
+| ES8311 I2C addr | `0x18` | En el bus I2C_NUM_0 (compartido con touch) |
+
+**Inicialización**: `es8311_codec_init()` + `audio_i2s_init()` + `pinMode(1, OUTPUT); digitalWrite(1, LOW);`
+
 ## Resumen — Todos los GPIO usados
 
 | GPIO | Uso | Periférico |
 |------|-----|------------|
+| 1 | AP_ENABLE | Amplificador audio |
 | 2 | SDMMC D2 | SD Card |
 | 3 | SDMMC D3 | SD Card |
 | 4 | SDMMC CMD | SD Card |
@@ -63,14 +78,19 @@
 | 12 | QSPI PCLK | LCD ST77922 |
 | 13 | QSPI DATA1 | LCD ST77922 |
 | 14 | QSPI DATA2 | LCD ST77922 |
-| 38 | I2C SDA | Touch ST77922 |
-| 39 | I2C SCL | Touch ST77922 |
+| 15 | I2S DOUT | Audio ES8311 |
+| 16 | I2S DIN | Audio ES8311 |
+| 17 | I2S MCLK | Audio ES8311 |
+| 18 | I2S BCLK | Audio ES8311 |
+| 21 | I2S WS | Audio ES8311 |
+| 38 | I2C SDA | Touch + ES8311 |
+| 39 | I2C SCL | Touch + ES8311 |
 | 41 | Backlight PWM | LCD ST77922 |
 | 42 | TE (Tearing) | LCD ST77922 |
 | 47 | Touch INT | Touch ST77922 |
 | 48 | Touch RST | Touch ST77922 |
 
-**Total**: 18 GPIOs usados (sin contar NCs). Todos los pines restantes del ESP32-S3 quedan libres.
+**Total**: 24 GPIOs usados. El bus I2C (38/39) es compartido entre touch (addr `0x55`) y ES8311 (addr `0x18`).
 
 ## Notas de diseño para portabilidad
 
