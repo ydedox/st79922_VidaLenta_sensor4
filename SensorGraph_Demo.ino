@@ -53,7 +53,7 @@
 // ENTRIES_PER_PAGE: Cuántas líneas de texto se muestran por página.
 // LOG_ROTATE_MS:   Cada 24h se cierra el CSV actual y se abre uno nuevo.
 // =====================================================================
-#define VERSION             "v0.6"
+#define VERSION             "v0.7"
 #define SENSOR_COUNT        4
 #define POINT_COUNT         50
 #define LOG_LINE_MAX        128
@@ -844,31 +844,35 @@ static lv_obj_t *create_splash(lv_obj_t *parent) {
     make_tree(390);
 
     // ---- Texto principal ----
+    // NOTA: Las letras acentuadas (ó, ñ) NO están en el set ASCII de LVGL.
+    //       Por ahora usamos texto sin acentos. Si quieres ver "Analizador
+    //       Autónomo" con acento, necesitas generar una fuente .c personalizada
+    //       con el conversor online de LVGL (lvgl.io/tools/fontconverter).
     lv_obj_t *title_l = lv_label_create(sp);
-    lv_label_set_text(title_l, "Analizador Autónomo");
+    lv_label_set_text(title_l, "Analizador Autonomo");
     lv_obj_set_style_text_color(title_l, lv_color_hex(0xA5D6A7), 0);
     lv_obj_set_style_text_font(title_l, &lv_font_montserrat_30, 0);
-    lv_obj_align(title_l, LV_ALIGN_TOP_MID, 0, 145);
+    lv_obj_align(title_l, LV_ALIGN_TOP_MID, 0, 150);
 
     // ---- Subtítulo ----
     lv_obj_t *sub_l = lv_label_create(sp);
     lv_label_set_text(sub_l, "Vida Lenta");
     lv_obj_set_style_text_color(sub_l, lv_color_hex(0x81C784), 0);
     lv_obj_set_style_text_font(sub_l, &lv_font_montserrat_20, 0);
-    lv_obj_align(sub_l, LV_ALIGN_TOP_MID, 0, 185);
+    lv_obj_align(sub_l, LV_ALIGN_TOP_MID, 0, 190);
 
     // ---- Botón INICIAR ----
     lv_obj_t *btn = lv_btn_create(sp);
-    lv_obj_set_size(btn, 180, 50);
-    lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -70);
+    lv_obj_set_size(btn, 150, 42);                         // Antes: 180x50
+    lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -50);       // Antes: -70
     lv_obj_set_style_bg_color(btn, lv_color_hex(0x388E3C), 0);
-    lv_obj_set_style_radius(btn, 25, 0);
+    lv_obj_set_style_radius(btn, 21, 0);                   // Antes: 25
     lv_obj_add_event_cb(btn, splash_start_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *btn_l = lv_label_create(btn);
     lv_label_set_text(btn_l, "INICIAR");
     lv_obj_set_style_text_color(btn_l, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_text_font(btn_l, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_font(btn_l, &lv_font_montserrat_16, 0);
     lv_obj_center(btn_l);
 
     return sp;

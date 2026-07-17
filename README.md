@@ -149,6 +149,32 @@ Driver del panel LCD ST77922 + táctil por I²C:
 - `open_next_log_file()` escanea y elige el siguiente número disponible.
 - Fácil de identificar en la SD y ordenado cronológicamente.
 
+## Pantalla de Inicio (Splash)
+
+Al encender, aparece una portada con:
+- Fondo verde oscuro.
+- 3 árboles decorativos (tronco marrón + copas verdes circulares).
+- Texto "Analizador Autonomo / Vida Lenta".
+- Botón "INICIAR".
+
+El timer de datos NO arranca hasta que se presiona INICIAR. Al hacerlo,
+el splash se elimina (`lv_obj_del`) y la app principal aparece funcionando.
+
+## Acentos y Caracteres Españoles (ó, ñ, á, etc.)
+
+Los fonts Montserrat incluidos en LVGL solo cubren el rango ASCII básico
+(0x20–0x7F). Los caracteres acentuados NO están disponibles y se muestran
+como un recuadro `□`.
+
+**Solución**: generar una fuente personalizada en
+https://lvgl.io/tools/fontconverter:
+1. Subir Montserrat .ttf (o seleccionar de la lista).
+2. Agregar rango Unicode: `U+00C0-00FF` (Latín-1 Supplement).
+3. Descargar el `.c` e incluirlo en el proyecto con
+   `LV_FONT_DECLARE(mi_font)` y `lv_label_set_text_font(label, &mi_font)`.
+
+Por ahora el código usa texto sin acentos para compatibilidad inmediata.
+
 ## Problemas Conocidos
 
 ### División por cero en `lv_bar.c:261`
