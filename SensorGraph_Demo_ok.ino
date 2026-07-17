@@ -253,31 +253,34 @@ static lv_obj_t *splash = NULL;  // Pantalla de presentación (portada con árbo
 // =====================================================================
 // AUDIO — I2S handler para ES8311
 // =====================================================================
-static i2s_chan_handle_t tx_handle = NULL;
-
 static const char *AUDIO_TAG = "audio";
 
 static esp_err_t audio_i2s_init(void) {
-    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    chan_cfg.auto_clear = true;
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &tx_handle, NULL), AUDIO_TAG, "create i2s channel failed");
-
-    i2s_std_config_t std_cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(EXAMPLE_SAMPLE_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = GPIO_NUM_17,
-            .bclk = GPIO_NUM_18,
-            .ws = GPIO_NUM_21,
-            .dout = GPIO_NUM_15,
-            .din = GPIO_NUM_16,
-            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
-        },
+    i2s_config_t i2s_config = {
+        .mode = (i2s_mode_t)(I2S_MODE_MASTER | I2S_MODE_TX),
+        .sample_rate = EXAMPLE_SAMPLE_RATE,
+        .bits_per_sample = I2S_BITS_PER_SAMPLE_16BIT,
+        .channel_format = I2S_CHANNEL_FMT_RIGHT_LEFT,
+        .communication_format = I2S_COMM_FORMAT_STAND_I2S,
+        .intr_alloc_flags = 0,
+        .dma_desc_num = 6,
+        .dma_frame_num = 240,
+        .use_apll = false,
+        .tx_desc_auto_clear = true,
+        .fixed_mclk = 0,
+        .mclk_multiple = I2S_MCLK_MULTIPLE_384,
+        .bits_per_chan = I2S_BITS_PER_CHAN_DEFAULT,
     };
-    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_384;
+    ESP_RETURN_ON_ERROR(i2s_driver_install(I2S_NUM_0, &i2s_config, 0, NULL), AUDIO_TAG, "install i2s driver failed");
 
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(tx_handle, &std_cfg), AUDIO_TAG, "init tx std mode failed");
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(tx_handle), AUDIO_TAG, "enable tx channel failed");
+    i2s_pin_config_t pin_config = {
+        .mck_io_num = I2S_MCK,
+        .bck_io_num = I2S_BCK,
+        .ws_io_num = I2S_WS,
+        .data_out_num = I2S_DOUT,
+        .data_in_num = I2S_PIN_NO_CHANGE,
+    };
+    ESP_RETURN_ON_ERROR(i2s_set_pin(I2S_NUM_0, &pin_config), AUDIO_TAG, "set i2s pins failed");
     return ESP_OK;
 }
 
@@ -288,8 +291,6 @@ static esp_err_t audio_i2s_init(void) {
 //   Alto  (67-100)→ 784 Hz (G5)
 // =====================================================================
 static void play_sensor_tone(int16_t avg) {
-    if (!tx_handle) return;
-
     static const int tone_freqs[] = { 262, 440, 784 };
     int idx = (avg < 34) ? 0 : (avg < 67) ? 1 : 2;
     int freq = tone_freqs[idx];
@@ -309,7 +310,7 @@ static void play_sensor_tone(int16_t avg) {
     }
 
     size_t written = 0;
-    i2s_channel_write(tx_handle, buf, bytes, &written, pdMS_TO_TICKS(50));
+    i2s_write(I2S_NUM_0, buf, bytes, &written, pdMS_TO_TICKS(50));
     free(buf);
 }
 
