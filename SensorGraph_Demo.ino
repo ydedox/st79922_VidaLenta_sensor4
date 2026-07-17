@@ -1,20 +1,58 @@
-#include <Arduino.h>
-#include <lvgl.h>
-#include <FS.h>
-#include "SD_MMC.h"
-#include "display.h"
-#include "esp_bsp.h"
-#include "lv_port.h"
+/**
+ * =====================================================================
+ *  SensorGraph Demo — ESP32-S3 + LCD ST77922 (3.5", QSPI, 320x480)
+ *
+ *  QUE HACE ESTE PROGRAMA:
+ *  - Genera datos simulados de 4 sensores (valores aleatorios 0-100).
+ *  - Muestra gráficos en tiempo real (combinados o separados, líneas o barras).
+ *  - Guarda los datos en una tarjeta SD como archivos CSV rotativos.
+ *  - Permite reproducir datos guardados desde la SD en un gráfico con
+ *    slider de navegación.
+ *  - Muestra los datos en un visor de texto paginado (Live o SD).
+ *
+ *  BOTONES (barra inferior):
+ *    [Src: Live|SD]  — Cambia fuente entre Live y SD
+ *    [Bar|Line]      — Alterna tipo de gráfico
+ *    [Split|Combine] — Cambia layout 4 charts o 1+leyenda (solo Live)
+ *    [Text|Chart]    — Cambia vista texto/gráfico
+ *
+ *  VERSION: v0.6
+ * =====================================================================
+ */
 
-/* ========== SD pins ========== */
-#define SD_SCK  5
-#define SD_CMD  4
-#define SD_D0   6
-#define SD_D1   7
-#define SD_D2   2
-#define SD_D3   3
+// =====================================================================
+// INCLUDES — Librerías necesarias
+// =====================================================================
+#include <Arduino.h>      // Funciones básicas Arduino (millis, Serial, etc.)
+#include <lvgl.h>         // LVGL — librería gráfica para pantallas táctiles
+#include <FS.h>           // Sistema de archivos (base para SD)
+#include "SD_MMC.h"       // Librería para tarjeta SD modo SDMMC (4 bits)
+#include "display.h"      // Configuración de la pantalla (resolución, pines)
+#include "esp_bsp.h"      // Board Support Package: inicializa LCD, touch, backlight
+#include "lv_port.h"      // Puerto de LVGL para ESP32 (tarea, tick, flush, touch)
 
-/* ========== Constants ========== */
+// =====================================================================
+// PINES DE LA TARJETA SD (SDMMC 4-bit)
+//
+// En la placa ESP32-S3 con pantalla 3.5", la SD se conecta mediante el
+// periférico SDMMC interno en modo 4-bit (no SPI). Usa estos pines fijos.
+// =====================================================================
+#define SD_SCK  5   // Reloj
+#define SD_CMD  4   // Comando / Datos
+#define SD_D0   6   // Línea de datos 0
+#define SD_D1   7   // Línea de datos 1
+#define SD_D2   2   // Línea de datos 2
+#define SD_D3   3   // Línea de datos 3
+
+// =====================================================================
+// CONSTANTES DEL PROGRAMA
+//
+// POINT_COUNT:     Puntos visibles en el chart (ventana corrediza de 50).
+// MAX_LOG_ENTRIES: Máximo de muestras guardadas en RAM para vista Live Text.
+// MAX_SD_ENTRIES:  Máximo de muestras que podemos leer de un CSV a RAM.
+// ENTRIES_PER_PAGE: Cuántas líneas de texto se muestran por página.
+// LOG_ROTATE_MS:   Cada 24h se cierra el CSV actual y se abre uno nuevo.
+// =====================================================================
 #define VERSION             "v0.6"
 #define SENSOR_COUNT        4
 #define POINT_COUNT         50
@@ -24,20 +62,42 @@
 #define ENTRIES_PER_PAGE    12
 #define LOG_ROTATE_MS       86400000UL
 
+// =====================================================================
+// COLORES DE LOS SENSORES
+// Cada sensor se dibuja con un color distinto para distinguirlos.
+// =====================================================================
 static const lv_color_t sensor_colors[SENSOR_COUNT] = {
-    LV_COLOR_MAKE(255, 80, 80),
-    LV_COLOR_MAKE(80, 255, 80),
-    LV_COLOR_MAKE(80, 180, 255),
-    LV_COLOR_MAKE(255, 220, 80),
+    LV_COLOR_MAKE(255, 80, 80),     // S1: Rojo
+    LV_COLOR_MAKE(80, 255, 80),     // S2: Verde
+    LV_COLOR_MAKE(80, 180, 255),    // S3: Azul claro
+    LV_COLOR_MAKE(255, 220, 80),    // S4: Amarillo
 };
 static const char *sensor_tags[SENSOR_COUNT] = { "S1", "S2", "S3", "S4" };
 
+// =====================================================================
+// ESTRUCTURA sample_t
+// Una "muestra" contiene:
+//   - ms:  el timestamp (millis() del ESP32) cuando se tomó la muestra
+//   - val: arreglo de 4 valores enteros (S1, S2, S3, S4)
+// =====================================================================
 typedef struct {
     uint32_t ms;
     int16_t  val[SENSOR_COUNT];
 } sample_t;
 
-/* ========== State ========== */
+// =====================================================================
+// ESTADO GLOBAL
+//
+// Variables que controlan en qué modo estamos y el estado de la SD.
+//   - is_live_source: true = datos en vivo; false = desde SD
+//   - is_line_mode:   true = líneas; false = barras
+//   - is_split_mode:  true = 4 charts separados; false = 1 chart combinado
+//   - is_chart_view:  true = gráficos; false = visor de texto
+//   - sd_ok:          true si la SD se montó correctamente
+//
+// Las variables log_file, log_file_start y last_flush controlan el
+// archivo CSV abierto y la frecuencia de escritura.
+// =====================================================================
 static bool  is_live_source = true;
 static bool  is_line_mode   = true;
 static bool  is_split_mode  = false;
@@ -49,45 +109,86 @@ static uint32_t log_file_start = 0;
 static char     log_filename[32]   = "";
 static char     latest_csv_path[32] = "";
 
-/* Ring buffer (live data) */
+// =====================================================================
+// BUFFER CIRCULAR (Ring Buffer) — para datos en vivo
+//
+// log_ring[] almacena las últimas MAX_LOG_ENTRIES muestras en RAM.
+// log_head apunta a la siguiente posición a escribir.
+// log_count cuenta cuántas muestras tenemos (máximo MAX_LOG_ENTRIES).
+//
+// ¿Por qué un ring buffer?
+//   Para no tener que guardar todas las muestras para siempre en RAM
+//   (se acabaría la memoria). Solo guardamos las últimas 300.
+// =====================================================================
 static sample_t log_ring[MAX_LOG_ENTRIES];
 static int      log_head = 0, log_count = 0;
 
-/* SD log (read from CSV for replay chart & text) */
+// =====================================================================
+// BUFFER DE LECTURA SD — para el gráfico Replay y visor SD
+//
+// sd_log[] guarda hasta MAX_SD_ENTRIES muestras leídas del archivo CSV.
+// sd_log_count dice cuántas se leyeron realmente.
+//
+// replay_data[][] es el arreglo externo que LVGL usa para dibujar el
+// chart de replay (conexión mediante lv_chart_set_ext_y_array).
+// =====================================================================
 static sample_t sd_log[MAX_SD_ENTRIES];
 static int      sd_log_count = 0;
 
-/* External array for replay chart (SD mode loads all points at once) */
 static lv_coord_t replay_data[SENSOR_COUNT][POINT_COUNT];
 
-/* Text pagination */
+// =====================================================================
+// PAGINACIÓN DEL VISOR DE TEXTO
+//
+// text_page:       página actual (0-based)
+// text_total_pages: total de páginas calculado dinámicamente
+// text_is_sd:      true = estamos viendo datos de SD en texto
+// =====================================================================
 static int text_page = 0;
 static int text_total_pages = 0;
 static bool text_is_sd = false;
 
-/* ========== LVGL objects ========== */
-static lv_obj_t *title;
-static lv_obj_t *chart_combined;
-static lv_chart_series_t *combined_series[SENSOR_COUNT];
-static lv_obj_t *chart_split[SENSOR_COUNT];
-static lv_chart_series_t *split_series[SENSOR_COUNT];
-static lv_obj_t *chart_replay;
-static lv_chart_series_t *replay_series[SENSOR_COUNT];
-static lv_obj_t *legend_dots[SENSOR_COUNT];
-static lv_obj_t *legend_labels[SENSOR_COUNT];
-static lv_obj_t *log_panel, *log_text, *log_page_label;
-static lv_obj_t *chart_panel;
-static lv_obj_t *replay_slider, *replay_pos_label, *replay_file_label;
+// =====================================================================
+// OBJETOS LVGL (punteros a widgets en pantalla)
+//
+// LVGL es una librería gráfica orientada a objetos. Cada elemento en
+// pantalla (botón, label, chart) es un "objeto" (lv_obj_t*).
+//
+// Estos punteros globales nos permiten modificar los widgets desde
+// cualquier función (cambiar texto, ocultar/mostrar, etc.).
+// =====================================================================
+static lv_obj_t *title;                   // Label del título arriba
+static lv_obj_t *chart_combined;          // Chart combinado (1 chart con 4 series)
+static lv_chart_series_t *combined_series[SENSOR_COUNT]; // Series del chart combinado
+static lv_obj_t *chart_split[SENSOR_COUNT];              // 4 charts separados
+static lv_chart_series_t *split_series[SENSOR_COUNT];    // Series de cada split
+static lv_obj_t *chart_replay;            // Chart de replay (SD)
+static lv_chart_series_t *replay_series[SENSOR_COUNT];   // Series del replay
+static lv_obj_t *legend_dots[SENSOR_COUNT];    // Puntos de colores en la leyenda
+static lv_obj_t *legend_labels[SENSOR_COUNT];  // Texto "S1", "S2" etc.
+static lv_obj_t *log_panel, *log_text, *log_page_label;  // Panel de texto
+static lv_obj_t *chart_panel;             // Panel contenedor del replay + slider
+static lv_obj_t *replay_slider, *replay_pos_label, *replay_file_label;  // Slider y labels
 
-/* Bottom bar buttons */
+// Botones de la barra inferior
 static lv_obj_t *btn_src,    *btn_src_label;
 static lv_obj_t *btn_type,   *btn_type_label;
 static lv_obj_t *btn_layout, *btn_layout_label;
 static lv_obj_t *btn_view,   *btn_view_label;
 
-static lv_timer_t *data_timer;
+static lv_timer_t *data_timer;  // Timer periódico que genera datos
 
-/* ========== Helpers ========== */
+// =====================================================================
+// FUNCIÓN: fmt_time
+//
+// Convierte millisegundos a un string formato "d+HH:MM:SS".
+// Ejemplo: 90061000 ms → "1+01:01:01" (1 día, 1 hora, 1 min, 1 seg).
+//
+// ¿Por qué formato propio en vez de UNIX epoch?
+//   Porque el ESP32 no tiene RTC con batería; millis() cuenta desde
+//   el reset. Este formato es útil para saber cuánto tiempo lleva
+//   el sistema funcionando.
+// =====================================================================
 static void fmt_time(char *buf, int len, uint32_t ms) {
     uint32_t s = ms / 1000;
     uint32_t d = s / 86400; s %= 86400;
@@ -96,16 +197,30 @@ static void fmt_time(char *buf, int len, uint32_t ms) {
     snprintf(buf, len, "%u+%02u:%02u:%02u", d, h, m, s);
 }
 
+// =====================================================================
+// FUNCIÓN: make_chart
+//
+// Crea un widget lv_chart con estilo oscuro, listo para usar.
+// Es una función auxiliar para no repetir la misma configuración
+// cada vez que creamos un chart (combinado, splits, replay).
+//
+// Parámetros:
+//   parent — el contenedor donde se crea el chart
+//   x, y   — posición en píxeles
+//   w, h   — ancho y alto
+//
+// Devuelve: el puntero al chart creado.
+// =====================================================================
 static lv_obj_t *make_chart(lv_obj_t *parent, int x, int y, int w, int h) {
     lv_obj_t *c = lv_chart_create(parent);
     lv_obj_set_pos(c, x, y);
     lv_obj_set_size(c, w, h);
     lv_chart_set_type(c, LV_CHART_TYPE_LINE);
     lv_chart_set_range(c, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
-    lv_chart_set_point_count(c, POINT_COUNT);
-    lv_chart_set_div_line_count(c, 3, 8);
+    lv_chart_set_point_count(c, POINT_COUNT);      // 50 puntos visibles
+    lv_chart_set_div_line_count(c, 3, 8);          // 3 líneas Y, 8 líneas X
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(c, lv_color_hex(0x1A1A2E), 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0x1A1A2E), 0);  // Fondo azul oscuro
     lv_obj_set_style_border_width(c, 1, 0);
     lv_obj_set_style_border_color(c, lv_color_hex(0x444466), 0);
     lv_obj_set_style_pad_all(c, 4, 0);
@@ -113,17 +228,45 @@ static lv_obj_t *make_chart(lv_obj_t *parent, int x, int y, int w, int h) {
     return c;
 }
 
-/* ========== SD Card ========== */
+// =====================================================================
+// FUNCIONES DE TARJETA SD
+// =====================================================================
+
+// ------------------------------------------------------------------
+// sd_init: Inicializa la SD en modo SDMMC 4-bit
+//
+// SD_MMC.setPins() es OBLIGATORIO porque los pines por defecto no
+// coinciden con nuestro hardware. Sin esto, SD_MMC.begin() falla.
+//
+// Devuelve: true si la SD se montó correctamente.
+// ------------------------------------------------------------------
 static bool sd_init(void) {
-    if (!SD_MMC.setPins(SD_SCK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3))
-        { Serial.println("SD setPins failed"); return false; }
-    if (!SD_MMC.begin()) { Serial.println("SD mount failed"); return false; }
+    if (!SD_MMC.setPins(SD_SCK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3)) {
+        Serial.println("SD setPins failed");
+        return false;
+    }
+    if (!SD_MMC.begin()) {
+        Serial.println("SD mount failed");
+        return false;
+    }
     Serial.printf("SD card ok, size: %llu MB\n", SD_MMC.cardSize() / (1048576));
     return true;
 }
 
+// ------------------------------------------------------------------
+// open_next_log_file: Abre el siguiente archivo CSV disponible
+//
+// ¿Cómo elige el nombre?
+//   1. Escanea la raíz de la SD buscando archivos "D????.csv".
+//   2. Encuentra el número más alto (ej. D0122).
+//   3. Crea el siguiente: D0123.csv.
+//   Así nunca sobrescribe datos existentes.
+//
+// Si el archivo está vacío (size() == 0), escribe la cabecera CSV.
+// Usamos FILE_APPEND para no truncar si el archivo ya existe.
+// ------------------------------------------------------------------
 static void open_next_log_file(void) {
-    if (log_file) log_file.close();
+    if (log_file) log_file.close();  // Cerramos el anterior si estaba abierto
     int next = 0;
     File root = SD_MMC.open("/");
     if (root) {
@@ -131,22 +274,36 @@ static void open_next_log_file(void) {
         while (f) {
             const char *name = f.name();
             if (name[0] == 'D' && strstr(name, ".csv")) {
-                int n = atoi(name + 1);
+                int n = atoi(name + 1);  // Extrae el número después de 'D'
                 if (n >= next) next = n + 1;
             }
-            f.close(); f = root.openNextFile();
+            f.close();
+            f = root.openNextFile();
         }
         root.close();
     }
     snprintf(log_filename, sizeof(log_filename), "/D%04d.csv", next);
     log_file = SD_MMC.open(log_filename, FILE_APPEND);
-    if (!log_file) { Serial.printf("Cannot open %s\n", log_filename); }
-    else {
+    if (!log_file) {
+        Serial.printf("Cannot open %s\n", log_filename);
+    } else {
         Serial.printf("Log file: %s\n", log_filename);
-        if (log_file.size() == 0) log_file.println("ms,time,S1,S2,S3,S4");
+        if (log_file.size() == 0) {
+            log_file.println("ms,time,S1,S2,S3,S4");  // Cabecera
+        }
     }
 }
 
+// ------------------------------------------------------------------
+// log_append: Escribe una línea en el archivo CSV abierto
+//
+// Formato: ms,time,S1,S2,S3,S4
+//   ms   = millis() del ESP32
+//   time = formato "d+HH:MM:SS" calculado por fmt_time()
+//   S1..S4 = valores de sensores (0-100)
+//
+// Devuelve: false si no hay SD o el archivo no está abierto.
+// ------------------------------------------------------------------
 static bool log_append(uint32_t ms, int16_t v0, int16_t v1, int16_t v2, int16_t v3) {
     if (!sd_ok || !log_file) return false;
     char ts[16];
@@ -155,22 +312,45 @@ static bool log_append(uint32_t ms, int16_t v0, int16_t v1, int16_t v2, int16_t 
     return true;
 }
 
+// ------------------------------------------------------------------
+// read_csv_file: Lee un archivo CSV y lo parsea en el arreglo sd_log[]
+//
+// El formato esperado (compatible con la cabecera):
+//   ms,time,S1,S2,S3,S4
+//   o alternativamente: ms,S1,S2,S3,S4 (sin columna time)
+//
+// Soporta dos formatos de sscanf para ser compatible con archivos
+// viejos que no tenían la columna de tiempo.
+//
+// Máximo: MAX_SD_ENTRIES (2000) líneas.
+//
+// Parámetros:
+//   path — ruta completa en la SD (ej. "/D0122.csv")
+//
+// Devuelve: cantidad de líneas parseadas correctamente.
+// ------------------------------------------------------------------
 static int read_csv_file(const char *path) {
     File f = SD_MMC.open(path, FILE_READ);
-    if (!f) return 0;
+    if (!f) return 0;  // No se pudo abrir
     int cnt = 0;
     char line[LOG_LINE_MAX];
     while (f.available() && cnt < MAX_SD_ENTRIES) {
         int len = f.readBytesUntil('\n', line, sizeof(line)-1);
         if (len <= 0) break;
         line[len] = 0;
-        if (line[0] == 'm' || line[0] == 'T') continue;
+        if (line[0] == 'm' || line[0] == 'T') continue;  // Salta cabecera
         unsigned long ms; int v0, v1, v2, v3;
+        // Intenta dos formatos:
+        //   1. Con columna time: ms,time,val1,val2,val3,val4
+        //   2. Sin columna time: ms,val1,val2,val3,val4
         int ok = (sscanf(line, "%lu,%*[^,],%d,%d,%d,%d", &ms, &v0, &v1, &v2, &v3) >= 5)
               || (sscanf(line, "%lu,%d,%d,%d,%d",     &ms, &v0, &v1, &v2, &v3) == 5);
         if (ok) {
-            sd_log[cnt].ms = ms; sd_log[cnt].val[0] = v0;
-            sd_log[cnt].val[1] = v1; sd_log[cnt].val[2] = v2; sd_log[cnt].val[3] = v3;
+            sd_log[cnt].ms = ms;
+            sd_log[cnt].val[0] = v0;
+            sd_log[cnt].val[1] = v1;
+            sd_log[cnt].val[2] = v2;
+            sd_log[cnt].val[3] = v3;
             cnt++;
         }
     }
@@ -178,9 +358,24 @@ static int read_csv_file(const char *path) {
     return cnt;
 }
 
+// ------------------------------------------------------------------
+// read_latest_csv: Busca el CSV más reciente en la SD y lo lee
+//
+// 1. Escanea la raíz de la SD buscando archivos "D????.csv".
+// 2. Encuentra el de número más alto (el más reciente).
+// 3. Lee su contenido con read_csv_file().
+//
+// ¿Por qué necesitamos '/' delante del nombre?
+//   SD_MMC.open() en ESP32 a veces requiere la ruta absoluta "/archivo".
+//   open_next_log_file() crea archivos con "/", pero f.name() devuelve
+//   el nombre sin "/". Por eso lo anteponemos aquí.
+//
+// Devuelve: cantidad de líneas leídas, o 0 si no hay CSVs.
+// ------------------------------------------------------------------
 static int read_latest_csv(void) {
     if (!sd_ok) return 0;
-    int best = -1; char best_path[32] = "";
+    int best = -1;
+    char best_path[32] = "";
     File root = SD_MMC.open("/");
     if (root) {
         File f = root.openNextFile();
@@ -188,14 +383,21 @@ static int read_latest_csv(void) {
             const char *name = f.name();
             if (name[0] == 'D' && strstr(name, ".csv")) {
                 int n = atoi(name + 1);
-                if (n > best) { best = n; strncpy(best_path, name, sizeof(best_path)-1); }
+                if (n > best) {
+                    best = n;
+                    strncpy(best_path, name, sizeof(best_path)-1);
+                }
             }
-            f.close(); f = root.openNextFile();
+            f.close();
+            f = root.openNextFile();
         }
         root.close();
     }
-    if (best < 0) { latest_csv_path[0] = 0; return 0; }
-    /* Prepend '/' to path for SD_MMC.open() */
+    if (best < 0) {
+        latest_csv_path[0] = 0;
+        return 0;
+    }
+    // Anteponemos '/' porque SD_MMC.open() lo necesita
     char full_path[32];
     snprintf(full_path, sizeof(full_path), "/%s", best_path);
     strncpy(latest_csv_path, full_path, sizeof(latest_csv_path)-1);
@@ -203,15 +405,38 @@ static int read_latest_csv(void) {
     return read_csv_file(full_path);
 }
 
-/* ========== Ring index ========== */
+// =====================================================================
+// FUNCIÓN: ring_idx
+//
+// Traduce un índice "lógico" (0 = muestra más vieja, log_count-1 = más nueva)
+// a un índice "físico" dentro del arreglo circular log_ring[].
+//
+// Cuando log_count < MAX_LOG_ENTRIES, el buffer no se ha llenado aún
+// y los índices son directos (0,0 1,1 ...).
+// Cuando está lleno, el índice físico es (log_head + i) % MAX_LOG_ENTRIES
+// porque log_head apunta a la muestra más vieja.
+// =====================================================================
 static int ring_idx(int i) {
     if (log_count < MAX_LOG_ENTRIES) return i;
     return (log_head + i) % MAX_LOG_ENTRIES;
 }
 
-/* ========== Fill replay chart from SD data ========== */
+// =====================================================================
+// FUNCIÓN: fill_replay_from
+//
+// Llena el arreglo replay_data[][] (usado por el chart de replay) con
+// una ventana de POINT_COUNT (50) puntos comenzando desde start_idx.
+//
+// ¿Por qué usamos lv_chart_set_ext_y_array?
+//   Porque podemos cambiar todos los puntos de golpe y refrescar el
+//   chart, en vez de insertar uno por uno. Es mucho más rápido para
+//   el slider de navegación.
+//
+// Si no hay suficientes datos para llenar 50 puntos, los restantes
+// se marcan como LV_CHART_POINT_NONE (no se dibujan).
+// =====================================================================
 static void fill_replay_from(sample_t *src, int src_count, int start_idx) {
-    int n = src_count - start_idx;
+    int n = src_count - start_idx;  // Cuántos puntos disponibles
     if (n > POINT_COUNT) n = POINT_COUNT;
     for (int p = 0; p < POINT_COUNT; p++) {
         if (p < n) {
@@ -223,41 +448,76 @@ static void fill_replay_from(sample_t *src, int src_count, int start_idx) {
                 replay_data[c][p] = LV_CHART_POINT_NONE;
         }
     }
-    lv_chart_refresh(chart_replay);
+    lv_chart_refresh(chart_replay);  // Obliga a LVGL a redibujar
 }
 
-/* ========== Live data timer ========== */
+// =====================================================================
+// CALLBACK DEL TIMER DE DATOS (data_timer_cb)
+//
+// Se ejecuta cada 250ms (configurado en setup()).
+// Hace TRES cosas:
+//
+//   1. GENERA DATOS ALEATORIOS para 4 sensores (rand() % 80 + 10 = 10..89).
+//      En un proyecto real, aquí se leerían los ADCs o sensores físicos.
+//
+//   2. ALIMENTA LOS GRÁFICOS EN VIVO usando lv_chart_set_next_value().
+//      LVGL maneja internamente el buffer de datos desplazándose.
+//
+//   3. GUARDA EN EL RING BUFFER log_ring[] para la vista Live Text.
+//
+//   4. CADA 1 SEGUNDO (no cada 250ms): escribe a la SD si está disponible.
+//      ¿Por qué cada 1s y no cada 250ms? Escribir a SD es lento y
+//      desgasta la tarjeta. Con 1 línea/segundo es suficiente para
+//      análisis posterior.
+//      También verifica si pasaron 24h para rotar el archivo.
+// =====================================================================
 static void data_timer_cb(lv_timer_t *tmr) {
     uint32_t now = millis();
     int16_t vals[SENSOR_COUNT];
 
+    // --- PASO 1: Generar y enviar a charts ---
     for (int s = 0; s < SENSOR_COUNT; s++) {
         vals[s] = (lv_coord_t)((rand() % 80) + 10);
         lv_chart_set_next_value(chart_combined, combined_series[s], vals[s]);
         lv_chart_set_next_value(chart_split[s], split_series[s], vals[s]);
     }
 
-    sample_t *e = &log_ring[log_head];
+    // --- PASO 2: Guardar en ring buffer ---
+    sample_t *e = &log_ring[log_head];  // Posición actual en el ring
     e->ms = now;
     for (int i = 0; i < SENSOR_COUNT; i++)
         e->val[i] = vals[i];
     log_head = (log_head + 1) % MAX_LOG_ENTRIES;
     if (log_count < MAX_LOG_ENTRIES) log_count++;
 
+    // --- PASO 3: Escribir a SD cada 1 segundo ---
     if (sd_ok && now - last_flush >= 1000) {
+        // Rotación cada 24h
         if (now - log_file_start >= LOG_ROTATE_MS) {
             open_next_log_file();
             log_file_start = now;
         }
+        // Escribimos el valor del sensor que acabamos de generar
         log_append(now, e->val[0], e->val[1], e->val[2], e->val[3]);
-        log_file.flush();
+        log_file.flush();  // Forzar escritura física en la SD
         Serial.printf("Logged %u,%d,%d,%d,%d\n", now, e->val[0], e->val[1], e->val[2], e->val[3]);
         Serial.flush();
         last_flush = now;
     }
 }
 
-/* ========== Title ========== */
+// =====================================================================
+// FUNCIÓN: update_title
+//
+// Actualiza el label del título para reflejar el modo actual.
+// El formato depende de si estamos en Chart o Text, Live o SD.
+//
+// Ejemplos:
+//   "v0.6 Live Combine Line"
+//   "v0.6 D0122.csv Line"
+//   "v0.6 Live - Text"
+//   "v0.6 D0122.csv - Text"
+// =====================================================================
 static void update_title(void) {
     char buf[64];
     if (!is_chart_view) {
@@ -275,7 +535,17 @@ static void update_title(void) {
     lv_label_set_text(title, buf);
 }
 
-/* ========== Text rebuild ========== */
+// =====================================================================
+// FUNCIÓN: rebuild_text
+//
+// Reconstruye el contenido del visor de texto paginado.
+// Lee desde log_ring[] (Live) o sd_log[] (SD) dependiendo de text_is_sd.
+//
+// Cada página muestra ENTRIES_PER_PAGE (12) líneas con formato:
+//   d+HH:MM:SS   S1   S2   S3   S4
+// Ejemplo:
+//   0+00:01:23   42   55   68   23
+// =====================================================================
 static void rebuild_text(void) {
     int n = text_is_sd ? sd_log_count : log_count;
     if (n == 0) {
@@ -283,6 +553,7 @@ static void rebuild_text(void) {
         lv_label_set_text(log_page_label, "0 / 0");
         return;
     }
+
     text_total_pages = (n + ENTRIES_PER_PAGE - 1) / ENTRIES_PER_PAGE;
     if (text_page >= text_total_pages) text_page = text_total_pages - 1;
     if (text_page < 0) text_page = 0;
@@ -291,10 +562,12 @@ static void rebuild_text(void) {
     int end = start + ENTRIES_PER_PAGE;
     if (end > n) end = n;
 
-    String body; char buf[72];
+    String body;
+    char buf[72];
     for (int i = start; i < end; i++) {
         sample_t *s = text_is_sd ? &sd_log[i] : &log_ring[ring_idx(i)];
-        char ts[16]; fmt_time(ts, sizeof(ts), s->ms);
+        char ts[16];
+        fmt_time(ts, sizeof(ts), s->ms);
         snprintf(buf, sizeof(buf), "%s  %3d  %3d  %3d  %3d\n",
                  ts, s->val[0], s->val[1], s->val[2], s->val[3]);
         body += buf;
@@ -304,11 +577,33 @@ static void rebuild_text(void) {
     lv_label_set_text(log_page_label, buf);
 }
 
-/* ========== Mode switching ========== */
+// =====================================================================
+// FUNCIÓN: apply_mode
+//
+// Se llama cada vez que cambia algún modo (Src, Layout, View).
+// Su trabajo es:
+//   1. Ocultar TODO (todos los paneles, charts, leyendas).
+//   2. Según el modo actual, mostrar solo lo necesario.
+//   3. Si es modo SD, leer el archivo CSV y cargar datos.
+//
+// ¿Por qué ocultar todo primero?
+//   Para evitar que se vean dos cosas superpuestas. LVGL dibuja en
+//   orden de creación, y queremos que solo se vea el panel activo.
+//
+// ¡ATENCIÓN! Cuando pasamos a SD Chart:
+//   Primero se llenan los datos (fill_replay_from) y DESPUÉS se
+//   muestra el chart (clear_flag). Si se hace al revés, LVGL intenta
+//   dibujar el chart mientras está oculto y los datos no aparecen.
+//
+// ¡ATENCIÓN! El slider:
+//   Si sd_log_count ≤ POINT_COUNT, max_slider = 0, pero el slider
+//   necesita rango > 0, sino lv_bar.c divide por 0 y CRASHEA.
+//   Por eso usamos "max_slider > 0 ? max_slider : 1".
+// =====================================================================
 static void apply_mode(void) {
     update_title();
 
-    /* Hide everything first */
+    // Ocultar todo
     lv_obj_add_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(chart_combined, LV_OBJ_FLAG_HIDDEN);
@@ -320,7 +615,9 @@ static void apply_mode(void) {
     }
 
     if (is_chart_view) {
+        // ===== MODO GRÁFICO =====
         if (is_live_source) {
+            // --- LIVE CHART ---
             lv_obj_clear_flag(chart_combined, LV_OBJ_FLAG_HIDDEN);
             if (is_split_mode) {
                 for (int i = 0; i < SENSOR_COUNT; i++)
@@ -332,42 +629,57 @@ static void apply_mode(void) {
                 }
             }
         } else {
-            /* SD chart mode – load latest CSV, show replay panel */
+            // --- SD CHART (Replay) ---
             sd_log_count = 0;
             if (sd_ok) sd_log_count = read_latest_csv();
             Serial.printf("SD load: %s count=%d\n", latest_csv_path, sd_log_count);
             Serial.flush();
 
+            // Primero llenar datos, luego mostrar (importante el orden)
             if (sd_log_count > 0) {
                 fill_replay_from(sd_log, sd_log_count, 0);
             }
             lv_obj_clear_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
 
-            int max_slider = sd_log_count > POINT_COUNT ? sd_log_count - POINT_COUNT : 0;
+            // Configurar slider (¡nunca con rango 0-0!)
+            int max_slider = sd_log_count > POINT_COUNT
+                             ? sd_log_count - POINT_COUNT : 0;
             lv_slider_set_range(replay_slider, 0, max_slider > 0 ? max_slider : 1);
             lv_slider_set_value(replay_slider, 0, LV_ANIM_OFF);
+
             char buf[64];
             snprintf(buf, sizeof(buf), "1-%d / %d",
                      sd_log_count > POINT_COUNT ? POINT_COUNT : sd_log_count,
                      sd_log_count);
             lv_label_set_text(replay_pos_label, buf);
-            lv_label_set_text(replay_file_label, latest_csv_path[0] ? latest_csv_path : "(no file)");
+            lv_label_set_text(replay_file_label,
+                              latest_csv_path[0] ? latest_csv_path : "(no file)");
         }
-        } else {
-            /* Text view */
-            text_page = 0;
-            text_is_sd = !is_live_source;
-            if (text_is_sd && sd_ok) {
-                sd_log_count = read_latest_csv();
-                if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(no file)");
-            }
-            lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
-            rebuild_text();
+    } else {
+        // ===== MODO TEXTO =====
+        text_page = 0;
+        text_is_sd = !is_live_source;
+        if (text_is_sd && sd_ok) {
+            sd_log_count = read_latest_csv();
+            if (sd_log_count == 0) lv_label_set_text(replay_file_label, "(no file)");
         }
+        lv_obj_clear_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
+        rebuild_text();
+    }
 }
 
-/* ========== Callbacks ========== */
+// =====================================================================
+// CALLBACKS DE BOTONES
+//
+// Estos callbacks se ejecutan cuando el usuario toca un botón.
+// Cambian el estado y llaman a apply_mode() para refrescar la pantalla.
+// =====================================================================
+
+// ------------------------------------------------------------------
+// src_cb: Botón "Src: Live/SD"
+//   Alterna is_live_source. Cambia la etiqueta del botón y refresca.
+// ------------------------------------------------------------------
 static void src_cb(lv_event_t *e) {
     is_live_source = !is_live_source;
     Serial.printf("src_cb: live=%d chart=%d split=%d\n", is_live_source, is_chart_view, is_split_mode);
@@ -376,18 +688,29 @@ static void src_cb(lv_event_t *e) {
     apply_mode();
 }
 
+// ------------------------------------------------------------------
+// type_cb: Botón "Bar/Line"
+//   Alterna entre LV_CHART_TYPE_LINE y LV_CHART_TYPE_BAR.
+//   Aplica el cambio a TODOS los charts (combinado, splits, replay).
+// ------------------------------------------------------------------
 static void type_cb(lv_event_t *e) {
     is_line_mode = !is_line_mode;
     Serial.printf("type_cb: line=%d\n", is_line_mode);
     lv_chart_type_t mode = is_line_mode ? LV_CHART_TYPE_LINE : LV_CHART_TYPE_BAR;
     lv_chart_set_type(chart_combined, mode);
     lv_chart_set_type(chart_replay, mode);
-    for (int i = 0; i < SENSOR_COUNT; i++) lv_chart_set_type(chart_split[i], mode);
+    for (int i = 0; i < SENSOR_COUNT; i++)
+        lv_chart_set_type(chart_split[i], mode);
     lv_label_set_text(btn_type_label, is_line_mode ? "Bar" : "Line");
     lv_obj_align(btn_type_label, LV_ALIGN_CENTER, 0, 0);
     update_title();
 }
 
+// ------------------------------------------------------------------
+// layout_cb: Botón "Split/Combine"
+//   Solo funciona en modo Live (en SD siempre muestra un chart).
+//   Alterna entre 4 charts individuales o 1 chart con 4 series + leyenda.
+// ------------------------------------------------------------------
 static void layout_cb(lv_event_t *e) {
     if (!is_live_source) return;
     is_split_mode = !is_split_mode;
@@ -395,6 +718,10 @@ static void layout_cb(lv_event_t *e) {
     apply_mode();
 }
 
+// ------------------------------------------------------------------
+// view_cb: Botón "Text/Chart"
+//   Alterna entre vista de gráficos y visor de texto paginado.
+// ------------------------------------------------------------------
 static void view_cb(lv_event_t *e) {
     is_chart_view = !is_chart_view;
     Serial.printf("view_cb: chart=%d\n", is_chart_view);
@@ -403,7 +730,10 @@ static void view_cb(lv_event_t *e) {
     apply_mode();
 }
 
-/* Text pagination */
+// ------------------------------------------------------------------
+// lprev_cb / lnext_cb: Navegación de páginas en el visor de texto
+//   Avanzan o retroceden una página y reconstruyen el texto.
+// ------------------------------------------------------------------
 static void lprev_cb(lv_event_t *e) {
     if (text_page > 0) { text_page--; rebuild_text(); }
 }
@@ -411,7 +741,12 @@ static void lnext_cb(lv_event_t *e) {
     if (text_page < text_total_pages - 1) { text_page++; rebuild_text(); }
 }
 
-/* Replay slider */
+// ------------------------------------------------------------------
+// slider_cb: Callback del slider de replay
+//   Cuando el usuario mueve el slider, se actualiza la ventana de
+//   50 puntos en el chart de replay y se actualiza el label de
+//   posición (ej. "23-72 / 1234").
+// ------------------------------------------------------------------
 static void slider_cb(lv_event_t *e) {
     if (sd_log_count == 0) return;
     int32_t val = lv_slider_get_value(replay_slider);
@@ -423,65 +758,97 @@ static void slider_cb(lv_event_t *e) {
     lv_label_set_text(replay_pos_label, buf);
 }
 
-/* ========== Setup ========== */
+// =====================================================================
+// SETUP: Se ejecuta una vez al encender el ESP32
+//
+// Orden de inicialización:
+//   1. Serial (para debug)
+//   2. Semilla aleatoria (srand)
+//   3. SD Card (si falla, seguimos igual pero sin logging)
+//   4. BSP Display (inicializa pantalla, LVGL, touch, backlight)
+//   5. Crear todos los widgets UI
+//   6. apply_mode() para mostrar el modo inicial
+//   7. Iniciar timer de datos (250ms)
+//
+// ¿Por qué bsp_display_lock() / unlock() alrededor de la creación UI?
+//   LVGL no es thread-safe. La tarea de LVGL corre en otro núcleo.
+//   lock() toma un mutex para que podamos crear/modificar widgets
+//   desde setup() sin conflictos.
+// =====================================================================
 void setup() {
     Serial.begin(115200);
     delay(100);
     Serial.println();
-    Serial.print("SensorGraph Demo "); Serial.println(VERSION);
+    Serial.print("SensorGraph Demo ");
+    Serial.println(VERSION);
     Serial.flush();
+
+    // Semilla para rand() basada en tiempo de boot
     srand(esp_timer_get_time());
 
-    Serial.print("SD init..."); Serial.flush();
+    // ---- Inicializar SD ----
+    Serial.print("SD init...");
+    Serial.flush();
     sd_ok = sd_init();
-    Serial.println(sd_ok ? "OK" : "FAIL"); Serial.flush();
+    Serial.println(sd_ok ? "OK" : "FAIL");
+    Serial.flush();
     if (sd_ok) {
         open_next_log_file();
         log_file_start = millis();
         last_flush = millis();
     }
 
-    Serial.print("BSP display..."); Serial.flush();
+    // ---- Inicializar pantalla y LVGL ----
+    Serial.print("BSP display...");
+    Serial.flush();
     bsp_display_cfg_t cfg = {
         .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
         .buffer_size = EXAMPLE_LCD_QSPI_H_RES * EXAMPLE_LCD_QSPI_V_RES,
-        .rotate = LV_DISP_ROT_90,
+        .rotate = LV_DISP_ROT_90,  // Rotación 90° = modo apaisado
     };
     bsp_display_start_with_config(&cfg);
-    Serial.println("BSP OK"); Serial.flush();
+    Serial.println("BSP OK");
+    Serial.flush();
     bsp_display_backlight_on();
-    bsp_display_lock(0);
-    Serial.println("UI init..."); Serial.flush();
+    bsp_display_lock(0);  // Tomamos control de LVGL para crear la UI
+    Serial.println("UI init...");
+    Serial.flush();
 
+    // ---- Fondo de la pantalla ----
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x111111), 0);
 
+    // ---- Título ----
     title = lv_label_create(lv_scr_act());
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 5);
 
-    /* === Combined chart (live) === */
+    // ---- Chart combinado (Live, modo Combine) ----
     chart_combined = make_chart(lv_scr_act(), 5, 24, 470, 240);
     lv_chart_set_div_line_count(chart_combined, 4, 10);
     for (int i = 0; i < SENSOR_COUNT; i++) {
-        combined_series[i] = lv_chart_add_series(chart_combined, sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
+        combined_series[i] = lv_chart_add_series(
+            chart_combined, sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
     }
 
-    /* === Split charts === */
+    // ---- Charts separados (Live, modo Split) ----
+    // 4 charts en cuadrícula 2×2
     int cw = (480 - 15) / 2, ch = (268 - 8) / 2;
     int px[4] = { 5, 5 + cw + 5, 5, 5 + cw + 5 };
     int py[4] = { 24, 24, 24 + ch + 8, 24 + ch + 8 };
     for (int i = 0; i < SENSOR_COUNT; i++) {
         chart_split[i] = make_chart(lv_scr_act(), px[i], py[i], cw, ch);
         lv_chart_set_div_line_count(chart_split[i], 3, 6);
-        lv_obj_add_flag(chart_split[i], LV_OBJ_FLAG_HIDDEN);
-        split_series[i] = lv_chart_add_series(chart_split[i], sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
+        lv_obj_add_flag(chart_split[i], LV_OBJ_FLAG_HIDDEN);  // Oculto inicialmente
+        split_series[i] = lv_chart_add_series(
+            chart_split[i], sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
+        // Etiqueta del sensor dentro de cada chart
         lv_obj_t *sl = lv_label_create(chart_split[i]);
         lv_label_set_text(sl, sensor_tags[i]);
         lv_obj_set_style_text_color(sl, sensor_colors[i], 0);
         lv_obj_align(sl, LV_ALIGN_TOP_LEFT, 4, 2);
     }
 
-    /* === Bottom bar === */
+    // ---- Barra inferior de botones ----
     lv_obj_t *bb = lv_obj_create(lv_scr_act());
     lv_obj_set_size(bb, 480, 44);
     lv_obj_align(bb, LV_ALIGN_BOTTOM_MID, 0, 0);
@@ -490,6 +857,7 @@ void setup() {
     lv_obj_set_style_radius(bb, 0, 0);
     lv_obj_set_style_pad_all(bb, 0, 0);
 
+    // Lambda para crear botones sin repetir código
     auto mkbtn = [&](int x, int w, const char *t, int col, lv_event_cb_t cb) -> lv_obj_t* {
         lv_obj_t *b = lv_btn_create(bb);
         lv_obj_set_size(b, w, 32);
@@ -512,7 +880,7 @@ void setup() {
     btn_view   = mkbtn(244, 72, "Text", 0x8B4513, view_cb);
     btn_view_label = lv_obj_get_child(btn_view, 0);
 
-    /* Legend */
+    // ---- Leyenda de colores (para modo Combine) ----
     for (int i = 0; i < SENSOR_COUNT; i++) {
         legend_dots[i] = lv_obj_create(bb);
         lv_obj_set_size(legend_dots[i], 8, 8);
@@ -526,7 +894,7 @@ void setup() {
         lv_obj_align_to(legend_labels[i], legend_dots[i], LV_ALIGN_OUT_RIGHT_MID, 3, 0);
     }
 
-    /* === Log text panel === */
+    // ---- Panel de texto paginado (Live o SD) ----
     log_panel = lv_obj_create(lv_scr_act());
     lv_obj_set_size(log_panel, 470, 240);
     lv_obj_set_pos(log_panel, 5, 24);
@@ -534,7 +902,7 @@ void setup() {
     lv_obj_set_style_border_width(log_panel, 1, 0);
     lv_obj_set_style_border_color(log_panel, lv_color_hex(0x444466), 0);
     lv_obj_set_style_pad_all(log_panel, 6, 0);
-    lv_obj_add_flag(log_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(log_panel, LV_OBJ_FLAG_HIDDEN);  // Oculto inicialmente
 
     log_text = lv_label_create(log_panel);
     lv_label_set_text(log_text, "Press < Page > to navigate");
@@ -547,6 +915,7 @@ void setup() {
     lv_obj_set_style_text_color(log_page_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_align(log_page_label, LV_ALIGN_BOTTOM_MID, 0, -30);
 
+    // Botones de paginación dentro del panel de texto
     auto lbtn = [&](int x, const char *t, lv_event_cb_t cb) {
         lv_obj_t *b = lv_btn_create(log_panel);
         lv_obj_set_size(b, 60, 26);
@@ -562,23 +931,27 @@ void setup() {
     lbtn(10, "< Page", lprev_cb);
     lbtn(78, "Page >", lnext_cb);
 
-    /* === SD chart replay panel === */
+    // ---- Panel de Replay SD (chart + slider + labels) ----
     chart_panel = lv_obj_create(lv_scr_act());
     lv_obj_set_size(chart_panel, 470, 248);
     lv_obj_set_pos(chart_panel, 5, 24);
     lv_obj_set_style_bg_color(chart_panel, lv_color_hex(0x111111), 0);
     lv_obj_set_style_border_width(chart_panel, 0, 0);
     lv_obj_set_style_pad_all(chart_panel, 0, 0);
-    lv_obj_add_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);  // Oculto inicialmente
 
+    // Chart de replay (usa arreglos externos)
     chart_replay = make_chart(chart_panel, 0, 18, 470, 170);
     lv_chart_set_div_line_count(chart_replay, 4, 10);
     for (int i = 0; i < SENSOR_COUNT; i++) {
-        replay_series[i] = lv_chart_add_series(chart_replay, sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
+        replay_series[i] = lv_chart_add_series(
+            chart_replay, sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
+        // Conectamos el arreglo externo replay_data[i] a esta serie
         lv_chart_set_ext_y_array(chart_replay, replay_series[i], replay_data[i]);
     }
     lv_obj_add_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
 
+    // Slider de navegación
     replay_slider = lv_slider_create(chart_panel);
     lv_obj_set_size(replay_slider, 430, 16);
     lv_obj_align(replay_slider, LV_ALIGN_BOTTOM_MID, 0, -28);
@@ -587,26 +960,37 @@ void setup() {
     lv_obj_set_style_bg_color(replay_slider, lv_color_hex(0x8888CC), LV_PART_KNOB);
     lv_obj_add_event_cb(replay_slider, slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
+    // Label de posición (ej. "1-50 / 1234")
     replay_pos_label = lv_label_create(chart_panel);
     lv_label_set_text(replay_pos_label, "0 / 0");
     lv_obj_set_style_text_color(replay_pos_label, lv_color_hex(0xCCCCCC), 0);
     lv_obj_align(replay_pos_label, LV_ALIGN_TOP_MID, 0, 2);
 
+    // Label del nombre del archivo
     replay_file_label = lv_label_create(chart_panel);
     lv_label_set_text(replay_file_label, "");
     lv_obj_set_style_text_color(replay_file_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_align(replay_file_label, LV_ALIGN_TOP_LEFT, 6, 2);
 
-    /* Final UI update */
+    // ---- Aplicar modo inicial ----
     apply_mode();
 
-    bsp_display_unlock();
+    bsp_display_unlock();  // Liberamos LVGL para que su tarea pueda dibujar
     Serial.println("SensorGraph Demo ready");
 
+    // ---- Iniciar timer de datos cada 250ms ----
     data_timer = lv_timer_create(data_timer_cb, 250, NULL);
     Serial.println("Timer started (250ms)");
 }
 
+// =====================================================================
+// LOOP: Se ejecuta infinitamente
+//
+// En este programa, loop() no hace mucho porque el timer de LVGL y el
+// timer de datos corren en sus propias tareas FreeRTOS.
+//
+// Solo imprimimos un reporte de estado cada 5 segundos.
+// =====================================================================
 void loop() {
     static uint32_t last_report = 0;
     uint32_t now = millis();
