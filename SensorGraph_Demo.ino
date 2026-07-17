@@ -15,7 +15,7 @@
 #define SD_D3   3
 
 /* ========== Constants ========== */
-#define VERSION             "v0.5"
+#define VERSION             "v0.6"
 #define SENSOR_COUNT        4
 #define POINT_COUNT         50
 #define LOG_LINE_MAX        128
@@ -256,14 +256,14 @@ static void data_timer_cb(lv_timer_t *tmr) {
 static void update_title(void) {
     char buf[64];
     if (!is_chart_view) {
-        snprintf(buf, sizeof(buf), "%s - Text",
+        snprintf(buf, sizeof(buf), VERSION " %s - Text",
                  is_live_source ? "Live" : (latest_csv_path[0] ? latest_csv_path : "SD"));
     } else if (is_live_source) {
-        snprintf(buf, sizeof(buf), "--Live %s %s--",
+        snprintf(buf, sizeof(buf), VERSION " Live %s %s",
                  is_split_mode ? "Split" : "Combine",
                  is_line_mode  ? "Line" : "Bar");
     } else {
-        snprintf(buf, sizeof(buf), "%s %s",
+        snprintf(buf, sizeof(buf), VERSION " %s %s",
                  latest_csv_path[0] ? latest_csv_path : "SD",
                  is_line_mode ? "Line" : "Bar");
     }
@@ -334,11 +334,13 @@ static void apply_mode(void) {
             lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
 
             int max_slider = sd_log_count > POINT_COUNT ? sd_log_count - POINT_COUNT : 0;
-            lv_slider_set_range(replay_slider, 0, max_slider > 0 ? max_slider : 0);
+            lv_slider_set_range(replay_slider, 0, max_slider > 0 ? max_slider : 1);
             lv_slider_set_value(replay_slider, 0, LV_ANIM_OFF);
             if (sd_log_count > 0) {
                 fill_replay_from(sd_log, sd_log_count, 0);
             }
+            lv_obj_clear_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
             char buf[64];
             snprintf(buf, sizeof(buf), "1-%d / %d",
                      sd_log_count > POINT_COUNT ? POINT_COUNT : sd_log_count,
@@ -448,9 +450,6 @@ void setup() {
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x111111), 0);
 
     title = lv_label_create(lv_scr_act());
-    char ver[48];
-    snprintf(ver, sizeof(ver), "Sensor-Graph " VERSION);
-    lv_label_set_text(title, ver);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 5);
 
@@ -598,10 +597,8 @@ void setup() {
     bsp_display_unlock();
     Serial.println("SensorGraph Demo ready");
 
-    /* Timer starts after 5s to let LVGL settle */
     data_timer = lv_timer_create(data_timer_cb, 250, NULL);
-    lv_timer_pause(data_timer);
-    Serial.println("Timer created (paused)");
+    Serial.println("Timer started (250ms)");
 }
 
 void loop() {
