@@ -2,7 +2,10 @@
 
 Demo de adquisición de datos de sensores (simulados) en tiempo real, con gráficos en
 pantalla táctil LCD 3.5" (320×480), registro a tarjeta SD, reproducción histórica
-desde SD, y visor de texto paginado.
+desde SD, visor de texto paginado, configuración en vivo guardada en SD,
+y pantalla de inicio con árboles decorativos.
+
+**Versión actual: v0.8** — Interfaz completamente en español.
 
 ## Hardware
 
@@ -20,16 +23,37 @@ La pantalla usa color RGB565 con `LV_COLOR_16_SWAP=1` y orientación apaisada
 ## Flujo General
 
 ```
-Sensor Simulado (rand)
-       │
-       ▼
- Timer 250ms ──► Gráfico en Vivo (Combine/Split, Line/Bar)
-       │
-       ├──► Ring Buffer 300 muestras ──► Visor de Texto "Live"
-       │
-       └──► SD Card (CSV, rotación diaria) ──► Gráfico Replay (SD)
-                                                └──► Visor de Texto "SD"
+  ┌─ INICIO ─────────────────────────────┐
+  │  Splash: árboles + "Analizador       │
+  │  Autonomo / Vida Lenta" + INICIAR    │
+  └──────────────┬───────────────────────┘
+                 │ (toca INICIAR)
+                 ▼
+        Config ⚙ ←──► App Principal
+                          │
+                 Timer (configurable) ──► Gráfico Vivo (Unico/Dividir, Lineas/Barras)
+                          │
+                          ├──► Ring Buffer 300 muestras ──► Visor Texto "Vivo"
+                          │
+                          └──► SD Card (CSV) ──► Gráfico Replay (SD)
+                                                  └──► Visor Texto "SD"
 ```
+
+## Secuencia de Inicio (Splash)
+
+Al encender el ESP32 aparece una pantalla de presentación con:
+- Fondo verde oscuro (`#1a3a1a`).
+- 3 árboles decorativos hechos con círculos LVGL (tronco marrón, copa verde).
+- Título "Analizador Autonomo" y subtítulo "Vida Lenta".
+- Botón verde "INICIAR".
+
+El timer de datos NO arranca hasta presionar INICIAR. Mientras tanto:
+- La SD ya está montada y el archivo de log abierto (si hay SD).
+- La UI principal ya está creada pero oculta bajo el splash.
+- No se genera ningún dato ni se escribe nada en SD.
+
+Al presionar INICIAR se elimina el splash (`lv_obj_del`) y la app principal
+aparece con los datos fluyendo.
 
 ## Botones (Bottom Bar)
 
@@ -39,9 +63,11 @@ Sensor Simulado (rand)
 | **Tipo**    | `Barras`      | Alterna tipo de gráfico: **Barras** ↔ **Lineas**. Aplica a todos.        |
 | **Layout**  | `Dividir`     | Alterna diseño (solo Vivo): **Dividir** (4 charts) ↔ **Unico** (1+leyenda). |
 | **Ver**     | `Texto`       | Alterna vista: **Grafico** ↔ **Texto** (visor paginado).                 |
+| **⚙**      | —             | Abre el panel de **Configuración** (engranaje).                          |
 
 Los botones Src y Layout solo se muestran disponibles cuando la vista es Chart.
-El botón View conmuta entre Chart y Text en cualquier fuente.
+El botón Ver conmuta entre Chart y Text en cualquier fuente.
+El botón ⚙ (engranaje) abre el panel de configuración desde cualquier vista.
 
 ## Visor de Texto
 
@@ -74,14 +100,21 @@ Cuando se selecciona **Src: SD** en modo Chart, el programa:
 ## Estructura del Código
 
 ### `SensorGraph_Demo.ino`
-Archivo principal (~620 líneas). Contiene toda la lógica:
+Archivo principal (~1440 líneas). Contiene toda la lógica:
+- Configuración DINÁMICA: sistema de parámetros con tipos INT/BOOL/SEL,
+  guardado/carga desde SD (`settings_init`, `settings_load`, `settings_save`).
+- Pantalla de inicio (splash) con árboles decorativos y botón INICIAR
+  (`create_splash`, `splash_start_cb`).
+- Panel de configuración superpuesto con slider, switch, dropdown
+  (`create_config_panel`, `config_int_cb`, `config_bool_cb`, `config_sel_cb`).
 - Inicialización (SD, pantalla, LVGL, UI).
-- Timer de generación de datos (`data_timer_cb`, cada 250ms).
+- Timer de generación de datos (`data_timer_cb`, periodo configurable).
 - Manejo de botones y modos (`src_cb`, `type_cb`, `layout_cb`, `view_cb`).
 - Lectura/escritura de SD (`sd_init`, `log_append`, `read_csv_file`, `read_latest_csv`, `open_next_log_file`).
 - Gráfico de replay y slider (`fill_replay_from`, `slider_cb`).
 - Visor de texto paginado (`rebuild_text`, `lprev_cb`, `lnext_cb`).
-- Buffer circular (`log_ring[]`) de 300 muestras para la vista Live Text.
+- Buffer circular (`log_ring[]`) de 300 muestras para la vista Vivo Text.
+- **Interfaz completamente en español** (botones, títulos, textos).
 
 ### `lv_conf.h`
 Configuración de LVGL v8.3.6. Valores clave:
@@ -149,6 +182,36 @@ Driver del panel LCD ST77922 + táctil por I²C:
 - `open_next_log_file()` escanea y elige el siguiente número disponible.
 - Fácil de identificar en la SD y ordenado cronológicamente.
 
+### ¿Por qué el splash y la app se crean juntos al inicio?
+- Todo se construye en `setup()` para que el cambio al presionar INICIAR sea
+  instantáneo (solo ocultar/mostrar). Si creáramos la UI después, habría una
+  pausa visible.
+- El splash se crea al final (DESPUÉS de la UI) para quedar superpuesto.
+
+### ¿Por qué el timer de datos no arranca en setup()?
+- Para que no se generen datos ni se escriba a SD antes de que el usuario
+  presione INICIAR. El timer se crea en `splash_start_cb()` con el periodo
+  configurado en `settings[SI_SAMPLE_INTERVAL].val`.
+
+### ¿Por qué el panel de configuración se crea oculto y no sobre la marcha?
+- Crear objetos LVGL toma tiempo. Al crearlo en `setup()` oculto, el panel
+  aparece instantáneamente al tocar ⚙.
+- `lv_obj_add_flag(config_panel, LV_OBJ_FLAG_HIDDEN)` lo mantiene invisible
+  hasta que `config_cb()` lo muestra.
+
+### ¿Por qué los valores de configuración se guardan en `/config.cfg` y no en CSV?
+- Formato simple `clave=valor`, fácil de leer y editar desde un PC.
+- Separado de los datos de sensores, cada uno con su propósito.
+- Si no hay SD, los valores por defecto funcionan sin problemas.
+
+### ¿Por qué la interfaz está en español?
+- El usuario solicitó español. Todos los textos visibles (botones, títulos,
+  etiquetas, mensajes) están traducidos.
+- Los comentarios del código y el README también están en español para
+  facilitar el mantenimiento por hablantes nativos.
+- Los mensajes de debug por Serial se mantienen en inglés (no afectan al
+  usuario final).
+
 ## Pantalla de Inicio (Splash)
 
 Al encender, aparece una portada con:
@@ -159,6 +222,52 @@ Al encender, aparece una portada con:
 
 El timer de datos NO arranca hasta que se presiona INICIAR. Al hacerlo,
 el splash se elimina (`lv_obj_del`) y la app principal aparece funcionando.
+
+## Panel de Configuración (⚙)
+
+Al tocar el botón **⚙** (engranaje) en la barra inferior, se abre un panel
+superpuesto con todos los parámetros ajustables:
+
+| Parámetro | Tipo | Rango | Default | Efecto |
+|---|---|---|---|---|
+| Intervalo muestra | Slider | 50–5000 ms | 250ms | Velocidad de captura de datos. Cambia en vivo. |
+| Intervalo SD | Slider | 250–30000 ms | 1000ms | Cada cuánto se escribe a la tarjeta SD. |
+| Rango max sensor | Slider | 10–1000 | 100 | Escala del eje Y en todos los charts. Cambia en vivo. |
+| Logging SD activo | Switch | on/off | on | Activa/desactiva la escritura a SD. |
+| Rotacion archivos SD | Switch | on/off | on | Crea un archivo CSV nuevo cada 24h. |
+| Tema visual | Dropdown | Oscuro / Claro | Oscuro | Reservado para cambio de tema. |
+| Origen datos | Dropdown | Aleatorio / ADC | Aleatorio | Reservado para conectar sensores reales. |
+
+**Botones inferiores del panel:**
+- **Guardar**: persiste todos los valores en `/config.cfg` de la SD.
+- **Cancelar**: recarga los valores desde SD (descarta cambios).
+
+El archivo `/config.cfg` tiene formato simple `clave=valor`:
+```
+sample_interval=250
+sd_interval=1000
+sensor_max=100
+logging=1
+rotation=1
+theme=0
+source=0
+```
+
+Si no hay SD o no existe el archivo, se usan los valores por defecto (columna
+Default de la tabla).
+
+### Cómo añadir un nuevo parámetro
+
+El sistema está diseñado para ser extensible. Solo hay que:
+
+1. Agregar un nuevo `enum` en el bloque `SI_XXX` (ej. `SI_MI_PARAM`).
+2. Agregar una fila en la tabla de `settings_init()` con clave, label, tipo,
+   valor por defecto, min, max.
+3. Opcional: agregar lógica en `config_int_cb()`, `data_timer_cb()`, etc.,
+   para que el cambio tenga efecto en vivo.
+
+El panel de configuración dibuja automáticamente cada entrada según su tipo
+(INT → slider, BOOL → switch, SEL → dropdown).
 
 ## Acentos y Caracteres Españoles (ó, ñ, á, etc.)
 
