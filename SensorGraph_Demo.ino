@@ -548,14 +548,14 @@ void setup() {
 
     /* === SD chart replay panel === */
     chart_panel = lv_obj_create(lv_scr_act());
-    lv_obj_set_size(chart_panel, 470, 270);
-    lv_obj_set_pos(chart_panel, 5, 0);
+    lv_obj_set_size(chart_panel, 470, 248);
+    lv_obj_set_pos(chart_panel, 5, 24);
     lv_obj_set_style_bg_color(chart_panel, lv_color_hex(0x111111), 0);
     lv_obj_set_style_border_width(chart_panel, 0, 0);
     lv_obj_set_style_pad_all(chart_panel, 0, 0);
     lv_obj_add_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
 
-    chart_replay = make_chart(chart_panel, 0, 18, 470, 200);
+    chart_replay = make_chart(chart_panel, 0, 18, 470, 170);
     lv_chart_set_div_line_count(chart_replay, 4, 10);
     for (int i = 0; i < SENSOR_COUNT; i++) {
         replay_series[i] = lv_chart_add_series(chart_replay, sensor_colors[i], LV_CHART_AXIS_PRIMARY_Y);
@@ -578,7 +578,7 @@ void setup() {
 
     replay_file_label = lv_label_create(chart_panel);
     lv_label_set_text(replay_file_label, "");
-    lv_obj_set_style_text_color(replay_file_label, lv_color_hex(0x888888), 0);
+    lv_obj_set_style_text_color(replay_file_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_align(replay_file_label, LV_ALIGN_TOP_LEFT, 6, 2);
 
     /* Timer */
