@@ -1,0 +1,82 @@
+# Pinout Reference — ST77922 3.5" LCD + ESP32-S3
+
+> **Source of truth**: `esp_bsp.h` (lines 27–47), `SensorGraph_Demo_ok.ino` (lines 40–45) and `esp_bsp.c`.
+> El README.md tiene pines incorrectos para TE (dice 46, es 42) y Backlight (dice 45, es 41).
+
+## Interfaz QSPI — LCD ST77922
+
+| Función | GPIO | Notas |
+|---------|------|-------|
+| QSPI CS | 10 | `EXAMPLE_PIN_NUM_QSPI_CS` |
+| QSPI PCLK | 12 | 80 MHz, `ST77922_PANEL_IO_QSPI_CONFIG` |
+| QSPI DATA0 | 11 | `EXAMPLE_PIN_NUM_QSPI_DATA0` |
+| QSPI DATA1 | 13 | `EXAMPLE_PIN_NUM_QSPI_DATA1` |
+| QSPI DATA2 | 14 | `EXAMPLE_PIN_NUM_QSPI_DATA2` |
+| QSPI DATA3 | 9 | `EXAMPLE_PIN_NUM_QSPI_DATA3` |
+| QSPI RST | NC | No conectado, reset por hardware |
+| QSPI DC | NC | No usado en QSPI (comando de 32 bits) |
+| TE (Tearing) | **42** | Interrupción GPIO `ANYEDGE`, tarea "Tear task" prio 4, stack 2048 |
+| Backlight PWM | **41** | LEDC: 5 kHz, 10-bit resolution, canal `LCD_LEDC_CH` |
+
+**Bus SPI**: `SPI2_HOST` (segundo bus SPI del ESP32-S3).
+
+## Touch Capacitivo — I2C (integrado ST77922)
+
+| Función | GPIO | Notas |
+|---------|------|-------|
+| I2C SCL | 39 | `EXAMPLE_PIN_NUM_QSPI_TOUCH_SCL` |
+| I2C SDA | 38 | `EXAMPLE_PIN_NUM_QSPI_TOUCH_SDA` |
+| Touch RST | 48 | `EXAMPLE_PIN_NUM_QSPI_TOUCH_RST`, compartido con LCD |
+| Touch INT | 47 | `EXAMPLE_PIN_NUM_QSPI_TOUCH_INT`, nivel bajo activo |
+
+**Config I2C**: Puerto `I2C_NUM_0`, 400 kHz, `control_phase_bytes=1`, `lcd_cmd_bits=16`, sin fase de control.
+**Dirección touch**: `0x55` (7-bit).
+**Máximo de puntos**: 1 (single-touch, `CONFIG_ESP_LCD_TOUCH_MAX_POINTS=1`).
+**Formato reporte**: 7 bytes/punto — `{x_h:6, valid:1, reserved:1, x_l, y_h, y_l, area, intensity}`.
+
+## SD Card — SDMMC 4-bit
+
+| Función | GPIO | Notas |
+|---------|------|-------|
+| SDMMC SCK | 5 | `SD_SCK` |
+| SDMMC CMD | 4 | `SD_CMD` |
+| SDMMC D0 | 6 | `SD_D0` |
+| SDMMC D1 | 7 | `SD_D1` |
+| SDMMC D2 | 2 | `SD_D2` |
+| SDMMC D3 | 3 | `SD_D3` |
+
+**Importante**: Se debe llamar `SD_MMC.setPins(SD_SCK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3)` **antes** de `SD_MMC.begin()`.
+
+## Resumen — Todos los GPIO usados
+
+| GPIO | Uso | Periférico |
+|------|-----|------------|
+| 2 | SDMMC D2 | SD Card |
+| 3 | SDMMC D3 | SD Card |
+| 4 | SDMMC CMD | SD Card |
+| 5 | SDMMC SCK | SD Card |
+| 6 | SDMMC D0 | SD Card |
+| 7 | SDMMC D1 | SD Card |
+| 9 | QSPI DATA3 | LCD ST77922 |
+| 10 | QSPI CS | LCD ST77922 |
+| 11 | QSPI DATA0 | LCD ST77922 |
+| 12 | QSPI PCLK | LCD ST77922 |
+| 13 | QSPI DATA1 | LCD ST77922 |
+| 14 | QSPI DATA2 | LCD ST77922 |
+| 38 | I2C SDA | Touch ST77922 |
+| 39 | I2C SCL | Touch ST77922 |
+| 41 | Backlight PWM | LCD ST77922 |
+| 42 | TE (Tearing) | LCD ST77922 |
+| 47 | Touch INT | Touch ST77922 |
+| 48 | Touch RST | Touch ST77922 |
+
+**Total**: 18 GPIOs usados (sin contar NCs). Todos los pines restantes del ESP32-S3 quedan libres.
+
+## Notas de diseño para portabilidad
+
+- **QSPI vs SPI**: El ST77922 soporta ambos modos. En QSPI no se necesitan pines DC/MOSI/MISO individuales.
+- **Resistores pull-up**: El I2C usa pull-ups internas (`GPIO_PULLUP_ENABLE`), configurado en `bsp_i2c_init()`. Revisar si la placa destino necesita pull-ups externas.
+- **Backlight PWM**: LEDC timer 1, canal `LCD_LEDC_CH` (definido internamente en `esp_bsp.c`). Frecuencia 5 kHz.
+- **TE sincronización**: Usa un semáforo + tarea dedicada para evitar tearing. El tiempo Tvdl/Tvdh es específico del panel ST77922 (13/3 ms).
+- **Buffer display**: Alocado en SPIRAM (307 KB). Si la placa destino no tiene PSRAM, reducir buffer o usar DMA.
+- **SDMMC**: El periférico SDMMC usa pines fijos en el ESP32-S3 (no se pueden reasignar arbitrariamente). Algunos pines (GPIO 2, 3) tienen funciones secundarias de depuración — tenerlo en cuenta.
