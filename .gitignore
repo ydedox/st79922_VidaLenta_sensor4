@@ -1,0 +1,19 @@
+# Arduino build
+build/
+*.o
+*.a
+*.elf
+*.bin
+*.hex
+*.map
+
+# IDE
+.idea/
+.vscode/
+.vs/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
