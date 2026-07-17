@@ -11,6 +11,8 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_check.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "es8311_reg.h"
 
@@ -352,7 +354,7 @@ void es8311_delete(es8311_handle_t dev)
 {
     es8311_dev_t *es = (es8311_dev_t *) dev;
     if (es->dev_handle) {
-        i2c_master_bus_remove_device(es->dev_handle);
+        i2c_master_bus_rm_device(es->dev_handle);
     }
     free(es);
 }

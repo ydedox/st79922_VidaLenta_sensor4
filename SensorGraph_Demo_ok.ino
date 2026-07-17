@@ -134,7 +134,8 @@ enum {
     SI_ROTATION,             // 4: Rotación diaria de archivos
     SI_THEME,                // 5: Tema visual (Oscuro / Claro)
     SI_SOURCE,               // 6: Origen de datos (Aleatorio / ADC)
-    SI_COUNT                 // 7: Total de parámetros
+    SI_AUDIO,                // 7: Sonido activo (bool)
+    SI_COUNT                 // 8: Total de parámetros
 };
 
 static setting_t settings[SI_COUNT];
@@ -291,6 +292,7 @@ static esp_err_t audio_i2s_init(void) {
 //   Alto  (67-100)→ 784 Hz (G5)
 // =====================================================================
 static void play_sensor_tone(int16_t avg) {
+    if (!settings[SI_AUDIO].val) return;
     static const int tone_freqs[] = { 262, 440, 784 };
     int idx = (avg < 34) ? 0 : (avg < 67) ? 1 : 2;
     int freq = tone_freqs[idx];
@@ -328,6 +330,7 @@ static void settings_init(void) {
         { "rotation",        "Rotacion archivos SD",    "",    ST_BOOL,   1,    1,    0,    1,  NULL },
         { "theme",           "Tema visual",             "",    ST_SEL,    0,    0,    0,    1,  opts_theme },
         { "source",          "Origen datos",            "",    ST_SEL,    0,    0,    0,    1,  opts_source },
+        { "audio",           "Sonido activo",           "",    ST_BOOL,   1,    1,    0,    1,  NULL },
     };
     int n = sizeof(tbl) / sizeof(tbl[0]);
     for (int i = 0; i < n; i++) {
