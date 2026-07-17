@@ -15,7 +15,7 @@
 #define SD_D3   3
 
 /* ========== Constants ========== */
-#define VERSION             "v0.4"
+#define VERSION             "v0.5"
 #define SENSOR_COUNT        4
 #define POINT_COUNT         50
 #define LOG_LINE_MAX        128
@@ -259,7 +259,7 @@ static void update_title(void) {
         snprintf(buf, sizeof(buf), "%s - Text",
                  is_live_source ? "Live" : (latest_csv_path[0] ? latest_csv_path : "SD"));
     } else if (is_live_source) {
-        snprintf(buf, sizeof(buf), "Live %s %s",
+        snprintf(buf, sizeof(buf), "--Live %s %s--",
                  is_split_mode ? "Split" : "Combine",
                  is_line_mode  ? "Line" : "Bar");
     } else {
@@ -449,7 +449,7 @@ void setup() {
 
     title = lv_label_create(lv_scr_act());
     char ver[48];
-    snprintf(ver, sizeof(ver), "SensorGraph " VERSION);
+    snprintf(ver, sizeof(ver), "Sensor-Graph " VERSION);
     lv_label_set_text(title, ver);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 5);
@@ -592,14 +592,16 @@ void setup() {
     lv_obj_set_style_text_color(replay_file_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_align(replay_file_label, LV_ALIGN_TOP_LEFT, 6, 2);
 
-    /* Timer */
-    data_timer = lv_timer_create(data_timer_cb, 250, NULL);
-
     /* Final UI update */
     apply_mode();
 
     bsp_display_unlock();
     Serial.println("SensorGraph Demo ready");
+
+    /* Timer starts after 5s to let LVGL settle */
+    data_timer = lv_timer_create(data_timer_cb, 250, NULL);
+    lv_timer_pause(data_timer);
+    Serial.println("Timer created (paused)");
 }
 
 void loop() {
