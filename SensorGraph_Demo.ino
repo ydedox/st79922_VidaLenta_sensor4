@@ -360,17 +360,21 @@ static void apply_mode(void) {
 /* ========== Callbacks ========== */
 static void src_cb(lv_event_t *e) {
     is_live_source = !is_live_source;
+    Serial.printf("src_cb: live=%d chart=%d split=%d\n", is_live_source, is_chart_view, is_split_mode);
     lv_label_set_text(btn_src_label, is_live_source ? "Src: Live" : "Src: SD");
+    lv_obj_align(btn_src_label, LV_ALIGN_CENTER, 0, 0);
     apply_mode();
 }
 
 static void type_cb(lv_event_t *e) {
     is_line_mode = !is_line_mode;
+    Serial.printf("type_cb: line=%d\n", is_line_mode);
     lv_chart_type_t mode = is_line_mode ? LV_CHART_TYPE_LINE : LV_CHART_TYPE_BAR;
     lv_chart_set_type(chart_combined, mode);
     lv_chart_set_type(chart_replay, mode);
     for (int i = 0; i < SENSOR_COUNT; i++) lv_chart_set_type(chart_split[i], mode);
     lv_label_set_text(btn_type_label, is_line_mode ? "Bar" : "Line");
+    lv_obj_align(btn_type_label, LV_ALIGN_CENTER, 0, 0);
     update_title();
 }
 
@@ -383,7 +387,9 @@ static void layout_cb(lv_event_t *e) {
 
 static void view_cb(lv_event_t *e) {
     is_chart_view = !is_chart_view;
+    Serial.printf("view_cb: chart=%d\n", is_chart_view);
     lv_label_set_text(btn_view_label, is_chart_view ? "Text" : "Chart");
+    lv_obj_align(btn_view_label, LV_ALIGN_CENTER, 0, 0);
     apply_mode();
 }
 
