@@ -251,14 +251,6 @@ static void data_timer_cb(lv_timer_t *tmr) {
         Serial.printf("Logged %u,%d,%d,%d,%d\n", now, e->val[0], e->val[1], e->val[2], e->val[3]);
         Serial.flush();
         last_flush = now;
-    } else {
-        static uint32_t last_print = 0;
-        if (now - last_print >= 5000) {
-            last_print = now;
-            Serial.printf("Timer: sd_ok=%d now=%u last_flush=%u diff=%u logfile=%d\n",
-                          sd_ok, now, last_flush, now - last_flush, (bool)log_file);
-            Serial.flush();
-        }
     }
 }
 
@@ -612,5 +604,12 @@ void setup() {
 }
 
 void loop() {
-    delay(1000);
+    static uint32_t last_report = 0;
+    uint32_t now = millis();
+    if (now - last_report >= 5000) {
+        last_report = now;
+        Serial.printf("loop: log_count=%d sd_ok=%d\n", log_count, sd_ok);
+        Serial.flush();
+    }
+    delay(200);
 }
