@@ -176,7 +176,8 @@ static lv_obj_t *btn_type,   *btn_type_label;
 static lv_obj_t *btn_layout, *btn_layout_label;
 static lv_obj_t *btn_view,   *btn_view_label;
 
-static lv_timer_t *data_timer;  // Timer periódico que genera datos
+static lv_timer_t *data_timer;    // Timer periódico que genera datos (arranca al presionar INICIAR)
+static lv_obj_t *splash = NULL;  // Pantalla de presentación (portada con árboles + botón)
 
 // =====================================================================
 // FUNCIÓN: fmt_time
@@ -759,6 +760,121 @@ static void slider_cb(lv_event_t *e) {
 }
 
 // =====================================================================
+// SPLASH SCREEN (Pantalla de inicio)
+// =====================================================================
+
+// ------------------------------------------------------------------
+// splash_start_cb: Callback del botón "INICIAR"
+//   Elimina la pantalla de inicio y arranca el timer de datos.
+//   A partir de aquí el programa funciona como antes.
+// ------------------------------------------------------------------
+static void splash_start_cb(lv_event_t *e) {
+    if (!splash) return;
+    lv_obj_del(splash);   // Elimina splash y todos sus hijos
+    splash = NULL;
+
+    // Arranca la generación de datos (timer cada 250ms)
+    data_timer = lv_timer_create(data_timer_cb, 250, NULL);
+    Serial.println("Timer started (250ms)");
+}
+
+// ------------------------------------------------------------------
+// create_splash: Crea la pantalla de presentación
+//
+// Muestra:
+//   - 3 árboles decorativos (tronco marrón + copa verde, círculos)
+//   - Texto "Analizador Autónomo"
+//   - Texto "Vida Lenta"
+//   - Botón "INICIAR" verde
+//
+// La función devuelve el panel creado. Todos los elementos son hijos
+// de este panel, por lo que al eliminar el panel se borra todo.
+//
+// El panel se crea DESPUÉS de la UI principal, por lo que queda
+// superpuesto. Al presionar INICIAR se elimina y se ve la app.
+// ------------------------------------------------------------------
+static lv_obj_t *create_splash(lv_obj_t *parent) {
+    lv_obj_t *sp = lv_obj_create(parent);
+    lv_obj_set_size(sp, 480, 320);
+    lv_obj_set_pos(sp, 0, 0);
+    lv_obj_set_style_bg_color(sp, lv_color_hex(0x1a3a1a), 0);
+    lv_obj_set_style_border_width(sp, 0, 0);
+    lv_obj_set_style_radius(sp, 0, 0);
+    lv_obj_set_style_pad_all(sp, 0, 0);
+    lv_obj_clear_flag(sp, LV_OBJ_FLAG_SCROLLABLE);
+
+    // ---- Dibujar 3 árboles ----
+    // Cada árbol tiene un tronco rectangular marrón y una copa hecha
+    // con 2 círculos verdes superpuestos para darle forma natural.
+    auto make_tree = [&](int cx) {
+        int trunk_w = 12, trunk_h = 40;
+
+        // Tronco
+        lv_obj_t *trunk = lv_obj_create(sp);
+        lv_obj_set_size(trunk, trunk_w, trunk_h);
+        lv_obj_set_pos(trunk, cx - trunk_w / 2, 120 - trunk_h);
+        lv_obj_set_style_bg_color(trunk, lv_color_hex(0x6D4C2A), 0);
+        lv_obj_set_style_border_width(trunk, 0, 0);
+        lv_obj_set_style_radius(trunk, 2, 0);
+
+        // Copa: círculo inferior (más grande)
+        lv_obj_t *fol_bot = lv_obj_create(sp);
+        int r_bot = 28;
+        lv_obj_set_size(fol_bot, r_bot * 2, r_bot * 2);
+        lv_obj_set_pos(fol_bot, cx - r_bot, 120 - trunk_h - r_bot);
+        lv_obj_set_style_bg_color(fol_bot, lv_color_hex(0x2E7D32), 0);
+        lv_obj_set_style_border_width(fol_bot, 0, 0);
+        lv_obj_set_style_radius(fol_bot, r_bot, 0);
+        lv_obj_set_style_opa(fol_bot, LV_OPA_COVER, 0);
+
+        // Copa: círculo superior (más pequeño, encima)
+        lv_obj_t *fol_top = lv_obj_create(sp);
+        int r_top = 22;
+        lv_obj_set_size(fol_top, r_top * 2, r_top * 2);
+        lv_obj_set_pos(fol_top, cx - r_top, 120 - trunk_h - r_bot * 2 + r_top / 2);
+        lv_obj_set_style_bg_color(fol_top, lv_color_hex(0x388E3C), 0);
+        lv_obj_set_style_border_width(fol_top, 0, 0);
+        lv_obj_set_style_radius(fol_top, r_top, 0);
+        lv_obj_set_style_opa(fol_top, LV_OPA_COVER, 0);
+    };
+
+    // Posiciones X de los 3 árboles: izquierda, centro, derecha
+    make_tree(90);
+    make_tree(240);
+    make_tree(390);
+
+    // ---- Texto principal ----
+    lv_obj_t *title_l = lv_label_create(sp);
+    lv_label_set_text(title_l, "Analizador Autónomo");
+    lv_obj_set_style_text_color(title_l, lv_color_hex(0xA5D6A7), 0);
+    lv_obj_set_style_text_font(title_l, &lv_font_montserrat_30, 0);
+    lv_obj_align(title_l, LV_ALIGN_TOP_MID, 0, 145);
+
+    // ---- Subtítulo ----
+    lv_obj_t *sub_l = lv_label_create(sp);
+    lv_label_set_text(sub_l, "Vida Lenta");
+    lv_obj_set_style_text_color(sub_l, lv_color_hex(0x81C784), 0);
+    lv_obj_set_style_text_font(sub_l, &lv_font_montserrat_20, 0);
+    lv_obj_align(sub_l, LV_ALIGN_TOP_MID, 0, 185);
+
+    // ---- Botón INICIAR ----
+    lv_obj_t *btn = lv_btn_create(sp);
+    lv_obj_set_size(btn, 180, 50);
+    lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -70);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x388E3C), 0);
+    lv_obj_set_style_radius(btn, 25, 0);
+    lv_obj_add_event_cb(btn, splash_start_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *btn_l = lv_label_create(btn);
+    lv_label_set_text(btn_l, "INICIAR");
+    lv_obj_set_style_text_color(btn_l, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_set_style_text_font(btn_l, &lv_font_montserrat_18, 0);
+    lv_obj_center(btn_l);
+
+    return sp;
+}
+
+// =====================================================================
 // SETUP: Se ejecuta una vez al encender el ESP32
 //
 // Orden de inicialización:
@@ -768,7 +884,8 @@ static void slider_cb(lv_event_t *e) {
 //   4. BSP Display (inicializa pantalla, LVGL, touch, backlight)
 //   5. Crear todos los widgets UI
 //   6. apply_mode() para mostrar el modo inicial
-//   7. Iniciar timer de datos (250ms)
+//   7. Pantalla de presentación (splash) con logo y botón INICIAR
+//   8. El timer de datos NO arranca hasta que se presiona INICIAR
 //
 // ¿Por qué bsp_display_lock() / unlock() alrededor de la creación UI?
 //   LVGL no es thread-safe. La tarea de LVGL corre en otro núcleo.
@@ -972,15 +1089,17 @@ void setup() {
     lv_obj_set_style_text_color(replay_file_label, lv_color_hex(0xAAAAAA), 0);
     lv_obj_align(replay_file_label, LV_ALIGN_TOP_LEFT, 6, 2);
 
-    // ---- Aplicar modo inicial ----
+    // ---- Aplicar modo inicial (oculto bajo el splash) ----
     apply_mode();
 
-    bsp_display_unlock();  // Liberamos LVGL para que su tarea pueda dibujar
-    Serial.println("SensorGraph Demo ready");
+    // ---- Pantalla de presentación (se superpone a todo) ----
+    splash = create_splash(lv_scr_act());
 
-    // ---- Iniciar timer de datos cada 250ms ----
-    data_timer = lv_timer_create(data_timer_cb, 250, NULL);
-    Serial.println("Timer started (250ms)");
+    bsp_display_unlock();  // Liberamos LVGL para que su tarea pueda dibujar
+    Serial.println("SensorGraph Demo ready — press INICIAR to start");
+
+    // NOTA: El timer de datos NO arranca aquí.
+    //       data_timer_cb comenzará cuando el usuario presione INICIAR.
 }
 
 // =====================================================================
