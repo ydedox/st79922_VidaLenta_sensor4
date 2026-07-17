@@ -51,15 +51,25 @@
 
 | Función | GPIO | Notas |
 |---------|------|-------|
-| I2S MCLK | 17 | Master Clock 6.144 MHz (16kHz × 384) |
+| I2S MCLK | 17 | Master Clock 6.144 MHz (16kHz × 384), output del I2S |
 | I2S BCLK | 18 | Bit Clock |
 | I2S WS | 21 | Word Select (LRCK) |
 | I2S DOUT | 15 | Data Out (ESP32 → ES8311) |
-| I2S DIN | 16 | Data In (ES8311 → ESP32, usado para mic) |
+| I2S DIN | 16 | Data In (ES8311 → ESP32, usado para mic, no usado) |
 | AP_ENABLE | **1** | Amplificador, LOW = activado |
 | ES8311 I2C addr | `0x18` | En el bus I2C_NUM_0 (compartido con touch) |
 
-**Inicialización**: `es8311_codec_init()` + `audio_i2s_init()` + `pinMode(1, OUTPUT); digitalWrite(1, LOW);`
+**Inicialización**:
+1. `pinMode(AP_ENABLE, OUTPUT); digitalWrite(AP_ENABLE, LOW);` — activa amplificador
+2. `es8311_codec_init(bus_handle)` — configura el codec por I2C
+3. `audio_i2s_init()` — instala driver I2S y configura pines
+
+**Particularidades técnicas**:
+- **I2S**: Usa API **legacy** (`i2s_driver_install`/`i2s_set_pin`/`i2s_write`). No usar la API nueva de canales.
+- **I2C**: Usa API **nueva** (`i2c_master_bus_add_device`/`i2c_master_transmit`). El BSP ya inicializa el bus con `i2c_new_master_bus`; NO usar `i2c_master_write_to_device` (vieja) porque causa abort por `CONFLICT! driver_ng`.
+- **Sample rate**: 16 kHz, 16-bit, estéreo (mismos datos ambos canales).
+- **MCLK multiple**: 384× sample rate = 6.144 MHz.
+- **Volumen**: 85% (`EXAMPLE_VOICE_VOLUME`).
 
 ## Resumen — Todos los GPIO usados
 
