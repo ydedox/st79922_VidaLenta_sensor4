@@ -127,67 +127,6 @@ static lv_obj_t *config_panel = NULL;  // Panel de configuración (NULL si cerra
 static const char *opts_theme[]  = { "Oscuro", "Claro", NULL };
 static const char *opts_source[] = { "Aleatorio", "ADC", NULL };
 
-// Inicializa settings[] con valores por defecto
-static void settings_init(void) {
-    setting_t tbl[] = {
-        { "sample_interval", "Intervalo muestra",      "ms",  ST_INT,  250,  250,   50, 5000,  NULL },
-        { "sd_interval",     "Intervalo SD",            "ms",  ST_INT, 1000, 1000,  250,30000,  NULL },
-        { "sensor_max",      "Rango max sensor",        "",    ST_INT,  100,  100,   10, 1000,  NULL },
-        { "logging",         "Logging SD activo",       "",    ST_BOOL,   1,    1,    0,    1,  NULL },
-        { "rotation",        "Rotacion archivos SD",    "",    ST_BOOL,   1,    1,    0,    1,  NULL },
-        { "theme",           "Tema visual",             "",    ST_SEL,    0,    0,    0,    1,  opts_theme },
-        { "source",          "Origen datos",            "",    ST_SEL,    0,    0,    0,    1,  opts_source },
-    };
-    int n = sizeof(tbl) / sizeof(tbl[0]);
-    for (int i = 0; i < n; i++) {
-        settings[i] = tbl[i];
-        settings[i].ctrl = NULL;
-        settings[i].val_label = NULL;
-    }
-}
-
-static int setting_find(const char *key) {
-    for (int i = 0; i < SI_COUNT; i++)
-        if (strcmp(settings[i].key, key) == 0) return i;
-    return -1;
-}
-
-// Carga config desde SD (/config.cfg). Si no existe, usa defaults.
-static void settings_load(void) {
-    if (!sd_ok) return;
-    File f = SD_MMC.open(SETTINGS_FILE, FILE_READ);
-    if (!f) return;
-    char line[64];
-    while (f.available()) {
-        int len = f.readBytesUntil('\n', line, sizeof(line)-1);
-        if (len <= 0) break;
-        line[len] = 0;
-        // Quitar \r si existe
-        char *cr = strchr(line, '\r');
-        if (cr) *cr = 0;
-        char *eq = strchr(line, '=');
-        if (!eq) continue;
-        *eq = 0;
-        int idx = setting_find(line);
-        if (idx >= 0) {
-            int v = atoi(eq + 1);
-            if (v >= settings[idx].min && v <= settings[idx].max)
-                settings[idx].val = v;
-        }
-    }
-    f.close();
-}
-
-// Guarda config a SD
-static void settings_save(void) {
-    if (!sd_ok) return;
-    File f = SD_MMC.open(SETTINGS_FILE, FILE_WRITE);
-    if (!f) return;
-    for (int i = 0; i < SI_COUNT; i++)
-        f.printf("%s=%d\n", settings[i].key, settings[i].val);
-    f.close();
-}
-
 // =====================================================================
 // ESTRUCTURA sample_t
 // Una "muestra" contiene:
@@ -293,6 +232,68 @@ static lv_obj_t *btn_config;
 
 static lv_timer_t *data_timer;    // Timer periódico que genera datos (arranca al presionar INICIAR)
 static lv_obj_t *splash = NULL;  // Pantalla de presentación (portada con árboles + botón)
+
+// =====================================================================
+// FUNCIONES DE CONFIGURACION — se definen aquí porque usan sd_ok,
+// SD_MMC y File que ya están declarados arriba.
+// =====================================================================
+
+static void settings_init(void) {
+    setting_t tbl[] = {
+        { "sample_interval", "Intervalo muestra",      "ms",  ST_INT,  250,  250,   50, 5000,  NULL },
+        { "sd_interval",     "Intervalo SD",            "ms",  ST_INT, 1000, 1000,  250,30000,  NULL },
+        { "sensor_max",      "Rango max sensor",        "",    ST_INT,  100,  100,   10, 1000,  NULL },
+        { "logging",         "Logging SD activo",       "",    ST_BOOL,   1,    1,    0,    1,  NULL },
+        { "rotation",        "Rotacion archivos SD",    "",    ST_BOOL,   1,    1,    0,    1,  NULL },
+        { "theme",           "Tema visual",             "",    ST_SEL,    0,    0,    0,    1,  opts_theme },
+        { "source",          "Origen datos",            "",    ST_SEL,    0,    0,    0,    1,  opts_source },
+    };
+    int n = sizeof(tbl) / sizeof(tbl[0]);
+    for (int i = 0; i < n; i++) {
+        settings[i] = tbl[i];
+        settings[i].ctrl = NULL;
+        settings[i].val_label = NULL;
+    }
+}
+
+static int setting_find(const char *key) {
+    for (int i = 0; i < SI_COUNT; i++)
+        if (strcmp(settings[i].key, key) == 0) return i;
+    return -1;
+}
+
+static void settings_load(void) {
+    if (!sd_ok) return;
+    File f = SD_MMC.open(SETTINGS_FILE, FILE_READ);
+    if (!f) return;
+    char line[64];
+    while (f.available()) {
+        int len = f.readBytesUntil('\n', line, sizeof(line) - 1);
+        if (len <= 0) break;
+        line[len] = 0;
+        char *cr = strchr(line, '\r');
+        if (cr) *cr = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        int idx = setting_find(line);
+        if (idx >= 0) {
+            int v = atoi(eq + 1);
+            if (v >= settings[idx].min && v <= settings[idx].max)
+                settings[idx].val = v;
+        }
+    }
+    f.close();
+}
+
+static void settings_save(void) {
+    if (!sd_ok) return;
+    File f = SD_MMC.open(SETTINGS_FILE, FILE_WRITE);
+    if (!f) return;
+    for (int i = 0; i < SI_COUNT; i++)
+        f.printf("%s=%d\n", settings[i].key, settings[i].val);
+    f.close();
+}
 
 // =====================================================================
 // FUNCIÓN: fmt_time
