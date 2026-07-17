@@ -15,6 +15,7 @@
 #define SD_D3   3
 
 /* ========== Constants ========== */
+#define VERSION             "v0.4"
 #define SENSOR_COUNT        4
 #define POINT_COUNT         50
 #define LOG_LINE_MAX        128
@@ -417,29 +418,39 @@ static void slider_cb(lv_event_t *e) {
 /* ========== Setup ========== */
 void setup() {
     Serial.begin(115200);
-    Serial.println("SensorGraph Demo start");
+    delay(100);
+    Serial.println();
+    Serial.print("SensorGraph Demo "); Serial.println(VERSION);
+    Serial.flush();
     srand(esp_timer_get_time());
 
+    Serial.print("SD init..."); Serial.flush();
     sd_ok = sd_init();
+    Serial.println(sd_ok ? "OK" : "FAIL"); Serial.flush();
     if (sd_ok) {
         open_next_log_file();
         log_file_start = millis();
         last_flush = millis();
     }
 
+    Serial.print("BSP display..."); Serial.flush();
     bsp_display_cfg_t cfg = {
         .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
         .buffer_size = EXAMPLE_LCD_QSPI_H_RES * EXAMPLE_LCD_QSPI_V_RES,
         .rotate = LV_DISP_ROT_90,
     };
     bsp_display_start_with_config(&cfg);
+    Serial.println("BSP OK"); Serial.flush();
     bsp_display_backlight_on();
     bsp_display_lock(0);
+    Serial.println("UI init..."); Serial.flush();
 
     lv_obj_set_style_bg_color(lv_scr_act(), lv_color_hex(0x111111), 0);
 
     title = lv_label_create(lv_scr_act());
-    lv_label_set_text(title, "Starting...");
+    char ver[48];
+    snprintf(ver, sizeof(ver), "SensorGraph " VERSION);
+    lv_label_set_text(title, ver);
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 5);
 

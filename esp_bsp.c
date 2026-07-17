@@ -325,7 +325,10 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
         };
 
         ESP_ERROR_CHECK(gpio_config(&te_detect_cfg));
-        gpio_install_isr_service(0);
+        esp_err_t isr_ret = gpio_install_isr_service(0);
+        if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "GPIO ISR install failed");
+        }
         ESP_ERROR_CHECK(gpio_isr_handler_add(config->tear_cfg.te_gpio_num, bsp_display_tear_interrupt, tear_ctx));
 
         BaseType_t res;
