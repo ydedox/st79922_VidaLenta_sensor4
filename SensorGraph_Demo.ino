@@ -226,18 +226,18 @@ static void fill_replay_from(sample_t *src, int src_count, int start_idx) {
 /* ========== Live data timer ========== */
 static void data_timer_cb(lv_timer_t *tmr) {
     uint32_t now = millis();
-    int16_t val;
+    int16_t vals[SENSOR_COUNT];
 
     for (int s = 0; s < SENSOR_COUNT; s++) {
-        val = (lv_coord_t)((rand() % 80) + 10);
-        lv_chart_set_next_value(chart_combined, combined_series[s], val);
-        lv_chart_set_next_value(chart_split[s], split_series[s], val);
+        vals[s] = (lv_coord_t)((rand() % 80) + 10);
+        lv_chart_set_next_value(chart_combined, combined_series[s], vals[s]);
+        lv_chart_set_next_value(chart_split[s], split_series[s], vals[s]);
     }
 
     sample_t *e = &log_ring[log_head];
     e->ms = now;
     for (int i = 0; i < SENSOR_COUNT; i++)
-        e->val[i] = val;
+        e->val[i] = vals[i];
     log_head = (log_head + 1) % MAX_LOG_ENTRIES;
     if (log_count < MAX_LOG_ENTRIES) log_count++;
 
@@ -248,6 +248,7 @@ static void data_timer_cb(lv_timer_t *tmr) {
         }
         log_append(now, e->val[0], e->val[1], e->val[2], e->val[3]);
         log_file.flush();
+        Serial.printf("Logged %u,%d,%d,%d,%d\n", now, e->val[0], e->val[1], e->val[2], e->val[3]);
         last_flush = now;
     }
 }
