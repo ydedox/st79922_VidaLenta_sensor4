@@ -332,17 +332,18 @@ static void apply_mode(void) {
             /* SD chart mode – load latest CSV, show replay panel */
             sd_log_count = 0;
             if (sd_ok) sd_log_count = read_latest_csv();
+            Serial.printf("SD load: %s count=%d\n", latest_csv_path, sd_log_count);
+            Serial.flush();
+
+            if (sd_log_count > 0) {
+                fill_replay_from(sd_log, sd_log_count, 0);
+            }
             lv_obj_clear_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
 
             int max_slider = sd_log_count > POINT_COUNT ? sd_log_count - POINT_COUNT : 0;
             lv_slider_set_range(replay_slider, 0, max_slider > 0 ? max_slider : 1);
             lv_slider_set_value(replay_slider, 0, LV_ANIM_OFF);
-            if (sd_log_count > 0) {
-                fill_replay_from(sd_log, sd_log_count, 0);
-            }
-            lv_obj_clear_flag(chart_panel, LV_OBJ_FLAG_HIDDEN);
-            lv_obj_clear_flag(chart_replay, LV_OBJ_FLAG_HIDDEN);
             char buf[64];
             snprintf(buf, sizeof(buf), "1-%d / %d",
                      sd_log_count > POINT_COUNT ? POINT_COUNT : sd_log_count,
